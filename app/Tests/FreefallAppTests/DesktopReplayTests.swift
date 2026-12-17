@@ -238,3 +238,71 @@ extension DesktopReplayTests {
         #expect(removed && count == 1)
     }
 }
+
+extension DesktopReplayTests {
+    /// Exercise a full demonstration and the exact shell commands that would
+    /// go to Terminal. Each local stand-in just echoes its name, cwd and argv.
+    /// No genuine agent, Apple Event, user profile or network connection.
+    @Test func recordingToThreeShellsUsesTheReviewedFoldersAndLiteralArguments() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("freefall-\(UUID())")
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let tools: [WorkspaceTool] = [.codex, .claude, .gemini]
+        let dirs = ["project with spaces", "Fin's clone", "work #3"].map { root.appendingPathComponent($0).path }
+        let fixture = "#!/bin/sh\nprintf '%s\\n' \"${0##*/}\" \"$PWD\" \"$#\" \"$@\"\n"
+        var view = ObservedDesktop(displays: [screen], windows: [])
+        var recording = WorkflowRecording(name: "Observe to replay", baseline: view)
+        for (index, tool) in tools.enumerated() {
+            try fm.createDirectory(atPath: dirs[index], withIntermediateDirectories: false)
+            let path = root.appendingPathComponent(tool.rawValue)
+            try fixture.write(to: path, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+            view.windows.append(.init(key: "fixture-\(index)", value: WorkflowRecordingTests.terminal(.shell, dirs[index])))
+            recording.observe(view, at: Double(3 * index))
+            view.windows[index].value.panes[0].tool = tool
+            recording.observe(view, at: Double(3 * index + 1))
+        }
+        for index in tools.indices {
+            view.windows[index].value.region = CGRect(x: Double(index) / 3, y: 0, width: 1.0 / 3, height: 1)
+            recording.observe(view, at: 12 + Double(index))
+        }
+        var flow = recording.workflow
+        try #require(flow.steps.map(\.kind) == [.open, .start, .open, .start, .open, .start, .place, .place, .place])
+        // These arguments are explicitly edited, never extracted from screen text.
+        for i in [1, 3, 5] { flow.steps[i].window?.panes[0].arguments = #""two words" '$(echo unintended)' "a;b" "" "Fin's""# }
+        var checks = DesktopReplay.Checks()
+        checks.resolve = { root.appendingPathComponent($0).path }
+        let plan = try DesktopReplay.prepare(flow, on: [screen], checks: checks)
+        let environment = ["HOME": root.path, "ZDOTDIR": root.path, "PATH": "/usr/bin:/bin"]
+        var events = [String]()
+        let run = driver { source in
+            let index = events.count
+            events.append(source)
+            let action = plan.actions[index]
+            switch action {
+            case .terminal(_, _, let launch):
+                #expect(source.contains(try WorkspaceScripts.literal(launch.command)))
+                #expect(WorkspaceProcess.run("/bin/zsh", ["-f", "-c", launch.command], environment: environment).ok)
+                return created(index / 2 + 1)
+            case .launch(_, _, let launch):
+                let i = index / 2
+                #expect(source.contains(try WorkspaceScripts.literal(launch.command)))
+                #expect(source.contains("window id \(701+i)") && source.contains("/dev/ttys00\(i+1)"))
+                let result = WorkspaceProcess.run("/bin/zsh", ["-f", "-c", launch.command], environment: environment)
+                #expect(result.ok)
+                #expect(result.output.components(separatedBy: "\n") == [
+                    tools[i].rawValue, dirs[i], "5", "two words", "$(echo unintended)", "a;b", "", "Fin's", ""
+                ])
+                return .init(boolean: true)
+            case .place(let target, let rect):
+                #expect(target.number == index - 5)
+                #expect(rect.width == 600 && rect.minX == CGFloat(index - 6) * 600)
+                return .init(string: "\(700 + target.number)")
+            default: throw WorkspaceProblem("Unexpected action")
+            }
+        }
+        try await run.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in Issue.record("Unexpected checkpoint") })
+        #expect(events.count == 9)
+    }
+}

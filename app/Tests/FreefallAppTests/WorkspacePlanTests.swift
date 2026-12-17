@@ -105,6 +105,44 @@ struct WorkspacePlanTests {
         #expect(result.panes.map(\.directory) == captured.panes.map(\.directory))
         #expect(result.panes.map(\.active) == captured.panes.map(\.active))
         #expect(first.read(["has-session", "-t", "copy"]).ok)
+        try verifyVisiblePanes(second, executable: exe, environment: env, expected: result)
+    }
+
+    /// Exercise list-clients and the real tab-to-tmux association using our
+    /// own PTY. No connection to an existing session or visible Terminal.
+    private func verifyVisiblePanes(_ mux: TerminalMultiplexer, executable: String,
+                                    environment: [String: String], expected: TerminalMultiplexer.Layout) throws {
+        var master: Int32 = -1, slave: Int32 = -1
+        var size = winsize(ws_row: 61, ws_col: 200, ws_xpixel: 0, ws_ypixel: 0)
+        var name = [CChar](repeating: 0, count: 1024)
+        try #require(openpty(&master, &slave, &name, nil, &size) == 0)
+        defer { close(master) }
+        let tty = String(cString: name)
+        let terminal = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+        defer { try? terminal.close() }
+        let client = Process()
+        client.executableURL = URL(fileURLWithPath: executable)
+        client.environment = environment
+        client.arguments = ["-u", "-L", try #require(mux.socket), "-N", "attach-session", "-t", "copy"]
+        client.standardInput = terminal
+        client.standardOutput = terminal
+        client.standardError = terminal
+        try client.run()
+        defer {
+            _ = mux.read(["detach-client", "-t", tty])
+            if client.isRunning { client.terminate() }
+        }
+        var layout: TerminalMultiplexer.Layout?
+        for _ in 0..<25 where client.isRunning {
+            layout = mux.visibleLayouts(only: [tty])[tty]
+            if layout?.panes.count == 4 { break }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        let observed = try #require(layout)
+        #expect(observed.raw == expected.raw)
+        #expect(observed.panes.map(\.region) == expected.panes.map(\.region))
+        #expect(observed.panes.map(\.directory) == expected.panes.map(\.directory))
+        #expect(mux.visibleLayouts(only: ["/dev/no-such-client"]).isEmpty)
     }
 }
 
