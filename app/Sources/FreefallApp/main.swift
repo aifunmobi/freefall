@@ -9,7 +9,7 @@ import SwiftUI
 // utility around it (popover, onboarding, settings, history).
 //
 //   Freefall.app                      normal launch
-//   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
+//   FreefallApp --shot popover|onboarding|settings|permissions|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 //   Freefall --self-test DIR          onboarding to the Demo model and a dry run with the
@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
+    private var accessObservers = Set<AnyCancellable>()
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
@@ -101,6 +102,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.show("disclosure")
         }
 
+        state.showSessionPermissions = { [weak self] in self?.show("permissions") }
+        for observer in [
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification),
+            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification),
+            NotificationCenter.default.publisher(for: .NSSystemClockDidChange)
+        ] {
+            observer.receive(on: DispatchQueue.main).sink { [weak self] _ in
+                self?.state.refreshSessionAccess()
+            }.store(in: &accessObservers)
+        }
+
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()
@@ -116,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             state.pickFirstModel { [weak self] in
                 guard let self else { return }
                 if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
-                self.state.connect()
+                if !self.state.sessionEnded && !self.state.sessionOpen { self.state.connect() }
             }
         }
     }
@@ -281,7 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Talk (hold), open the command box, and the optional extra stop
-    /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
+    /// shortcut, from Settings. Esc twice is separate (the optional input tap).
     func registerShortcuts() {
         hotkey = nil
         stopHotkey = nil
@@ -321,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
-        state.session?.close()
+        state.endSession()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
@@ -383,6 +395,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             m.addItem(.separator())
         }
+        let permissions = NSMenuItem(title: "Session permissions…", action: #selector(openPermissionsWindow), keyEquivalent: "")
+        permissions.target = self
+        m.addItem(permissions)
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
@@ -390,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return m
     }
 
+    @objc func openPermissionsWindow() { show("permissions") }
     @objc func openSettingsWindow() { show("settings") }
 
     /// The app menu's update item follows the update phase (title, progress, enabled).
@@ -401,6 +417,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func show(_ name: String) {
         popover.performClose(nil)
+        // Closing the permissions editor without applying discards its draft.
+        if name == "permissions", windows[name]?.isVisible != true { windows[name] = nil }
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -408,13 +426,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
+            if name == "onboarding", self?.state.sessionOpen != true { self?.state.connect() }
         }
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// Freefall must never use its own tagged mouse or keyboard events to edit
+/// grants, approve disclosure or change safety settings.
+final class FreefallWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if InjectedInput.isOurs(event.cgEvent) { return }
+        super.sendEvent(event)
     }
 }
 
@@ -433,6 +460,9 @@ enum AppWindows {
                                               permissionsGranted: PermissionsModel.allGranted))
             view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
             style.insert(.fullSizeContentView)
+        case "permissions":
+            view = AnyView(SessionAccessView(state: state, done: onboardingDone))
+            title = "Freefall"
         case "settings":
             view = AnyView(SettingsView(state: state))
             title = "Settings"
@@ -448,7 +478,7 @@ enum AppWindows {
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
         let host = NSHostingController(rootView: view)
-        let w = NSWindow(contentViewController: host)
+        let w = FreefallWindow(contentViewController: host)
         w.styleMask = style
         w.title = title
         if name == "onboarding" {

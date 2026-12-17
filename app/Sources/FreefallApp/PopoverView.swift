@@ -27,7 +27,14 @@ struct PopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            if let note = state.brainNote, state.status != .connected {
+            if let limit = state.accessProblem() {
+                HStack {
+                    Text(limit.short).font(T.label).foregroundStyle(P.ink)
+                    Spacer()
+                    Button("Review access", action: state.showSessionPermissions).buttonStyle(LinkButton())
+                }
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            } else if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
             if state.status == .connected {
@@ -37,7 +44,9 @@ struct PopoverView: View {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if state.microphoneAllowed {
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+            }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -172,6 +181,7 @@ struct PopoverView: View {
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
+            .disabled(!state.microphoneAllowed)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
             TextField("Ask Freefall to do something", text: $state.draft)
@@ -236,12 +246,14 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(!state.microphoneAllowed ? "Off in Session permissions" :
+                     state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while sharing your screen")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .disabled(!state.microphoneAllowed)
                 .accessibilityLabel("Live mode")
         }
     }
@@ -249,8 +261,9 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
+            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, controlAllowed: state.controlAllowed)
+            Text(!state.controlAllowed ? "Guide or Dry-run only. Review Session permissions to allow actions." :
+                 BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
@@ -268,6 +281,7 @@ struct PopoverView: View {
                 Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
                 if !state.answerIsProblem {  // an error is for reading, never for typing into an app
                     Button("Insert") { state.insertAnswer() }.buttonStyle(SecondaryButton())
+                        .disabled(!state.controlAllowed)
                         .help("Types the answer into the field you were in, through the safety checks, in the current mode.")
                 } else {
                     Button("Copy a report") { state.copyReport() }.buttonStyle(SecondaryButton())
@@ -360,6 +374,8 @@ struct PopoverView: View {
     var footer: some View {
         HStack(spacing: 14) {
             Button("History", action: openHistory).buttonStyle(LinkButton())
+            Button("Permissions", action: state.showSessionPermissions).buttonStyle(LinkButton())
+                .accessibilityLabel("Session permissions")
             Button("Settings", action: openSettings).buttonStyle(LinkButton())
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())

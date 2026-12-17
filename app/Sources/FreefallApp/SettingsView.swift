@@ -71,7 +71,7 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, controlAllowed: state.controlAllowed).frame(width: 320)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -138,10 +138,14 @@ struct SettingsView: View {
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Allow Drive mode")
-                    Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Drive uses the mouse and keyboard. It requires computer control and Input Monitoring.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
+            LabeledContent("Stop") {
+                Text(state.sessionAccess.allows(.inputMonitoring)
+                     ? "Esc twice with Input Monitoring, or use Stop"
+                     : "Use Stop in the menu bar").foregroundStyle(P.ink2)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Picker("Pointer tolerance", selection: $state.pointerTolerance) {
                     ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -242,6 +246,15 @@ struct SettingsView: View {
 
     var privacy: some View {
         Form {
+            Section(header: FormHeader("Session permissions")) {
+                HStack {
+                    Text(state.accessProblem()?.short ?? (state.sessionOpen ? "Current session" : "Next session"))
+                    Spacer()
+                    Button("Session permissions…", action: state.showSessionPermissions)
+                }
+                Text("Choose Off, Session, Day or Always for each permission. You can end a session here at any time.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("What leaves your Mac")) {
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
@@ -253,12 +266,14 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
+                if state.sessionAccess.permitsConnection() {
+                    Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
+                }
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                     ? "A connected session shares this display and text from the active app. Voice is shared only while the microphone is on."
+                     : "Only the selected app’s windows and text are shared. Freefall can act only in that app.")
                     .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.memoryEnabled {
+                if state.memoryAllowed {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
@@ -273,13 +288,16 @@ struct SettingsView: View {
             }
             memorySection
             appNotesSection
-            Section(header: FormHeader("Permissions")) {
+            Section(header: FormHeader("macOS permissions")) {
                 let granted = state.currentPermissions()
                 permissionRow("Screen Recording", granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(ControlPermission.name(), granted.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
+                }
+                permissionRow("Input Monitoring", CGPreflightListenEventAccess()) {
+                    PermissionsModel.open("Privacy_ListenEvent")
                 }
                 if let note = ControlPermission.note() {
                     Text(note).font(T.callout).foregroundStyle(P.ink2)
@@ -332,7 +350,13 @@ struct SettingsView: View {
                     }
                 }
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
-                LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
+                LabeledContent("Stop everything") {
+                    if state.sessionAccess.allows(.inputMonitoring) {
+                        Keycap(text: "Esc Esc")
+                    } else {
+                        Text("Use Stop in the menu bar").foregroundStyle(P.ink2)
+                    }
+                }
                 LabeledContent("Also stop with") {
                     ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
                                      clearable: true) { s in
@@ -341,7 +365,7 @@ struct SettingsView: View {
                 }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
                 if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
-                Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
+                Text("Double Escape requires Input Monitoring. You can always stop a task in the menu bar. Shortcuts reserved by macOS are unavailable.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.talk != .defaultTalk {
                     Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())

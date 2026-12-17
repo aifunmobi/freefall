@@ -300,7 +300,7 @@ struct OnboardingView: View {
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
             return grantedCount == 3
-                ? Copy(title: "All allowed", subtitle: "Freefall can see, hear and act. Nothing more to do here.")
+                ? Copy(title: "macOS permissions granted", subtitle: "Choose when Freefall can use each permission, or change it later in Settings.")
                 : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
         case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
@@ -407,8 +407,11 @@ struct OnboardingView: View {
                 }
             }
         }
+        Button("Session permissions…", action: state.showSessionPermissions)
+            .buttonStyle(OBTextButton()).padding(.top, 10)
+            .obControl("Session permissions", hint: "Choose Off, Session, Day or Always for each permission.")
         if grantedCount < 3 {
-            Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
+            Text("You can allow access later in Settings > Privacy. Setup resumes here if you reopen Freefall.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -503,14 +506,22 @@ struct OnboardingView: View {
             }
             HStack(spacing: 12) {
                 Text("Mode").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
-                OBSegments(label: "Mode", options: [(InputMode.background, "Background: acts for you"),
-                                                    (.guide, "Guide: points, you click")],
-                           selection: $state.mode)
+                if state.controlAllowed {
+                    OBSegments(label: "Mode", options: [(InputMode.background, "Background: acts for you"),
+                                                        (.guide, "Guide: points, you click")],
+                               selection: $state.mode)
+                } else {
+                    Text("Guide only while control or Input Monitoring is off.").font(.callout)
+                }
             }
             VStack(alignment: .leading, spacing: 6) {
-                safetyRow(lead: HStack(spacing: 4) { OBKeycap(text: "esc", small: true); OBKeycap(text: "esc", small: true) },
-                          text: "Press Esc twice to stop everything, any time.",
-                          spoken: "Press Escape twice to stop everything, any time.")
+                if state.sessionAccess.allows(.inputMonitoring) {
+                    safetyRow(lead: HStack(spacing: 4) { OBKeycap(text: "esc", small: true); OBKeycap(text: "esc", small: true) },
+                              text: "With Input Monitoring, press Esc twice to stop.",
+                              spoken: "With Input Monitoring, press Escape twice to stop.")
+                } else {
+                    safetyRow(lead: Image(systemName: "stop.circle"), text: "Use Stop in the menu bar to cancel a task.")
+                }
                 safetyRow(lead: Image(systemName: "hand.raised.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(OB.ink),
                           text: state.confirmRisky
                             ? "It asks first before sends, deletes, purchases, payments and passwords."

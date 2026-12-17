@@ -27,6 +27,9 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func close() {
         task?.cancel(with: .normalClosure, reason: nil)
+        // URLSession retains its delegate until it is invalidated. Each
+        // session uses a new BrainConnection, including permission changes.
+        session.invalidateAndCancel()
         isOpen = false
     }
 

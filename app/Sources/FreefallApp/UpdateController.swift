@@ -234,7 +234,7 @@ final class UpdateController: NSObject {
                         + "from there, then check again.", releases: nil)
         }
         phase = .installing
-        state.session?.close()
+        state.endSession()
         state.brain.stop()
         do {
             try installer.install(s, runningApp: appURL)
@@ -274,7 +274,7 @@ final class UpdateController: NSObject {
                       + "had before the update.", buttons: ["Go back to \(old)", "Keep \(current)"], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) { return tell(why, releases: nil) }
-        state.session?.close()
+        state.endSession()
         state.brain.stop()
         do {
             try installer.rollback(runningApp: appURL)

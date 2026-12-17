@@ -64,6 +64,11 @@ public enum InputReadiness {
 
     static let settings = "System Settings > Privacy & Security"
 
+    public static func sessionLimit(_ name: String) -> Problem {
+        Problem(id: "session-access", short: "\(name) is off",
+                full: "Open Settings > Privacy > Session permissions to allow \(name.lowercased()).")
+    }
+
     public static func screenRecording() -> Problem {
         Problem(id: "screen-recording", short: "Allow Screen Recording for Freefall",
                 full: "Freefall cannot see the screen: Screen Recording is off for Freefall. Open \(settings) > "

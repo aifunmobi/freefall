@@ -34,18 +34,21 @@ struct Keycap: View {
 struct ModeSegments: View {
     @Binding var mode: InputMode
     var driveAllowed: Bool
+    var controlAllowed = true
     var body: some View {
         HStack(spacing: 2) {
             ForEach(InputMode.allCases, id: \.self) { m in
-                let disabled = m == .drive && !driveAllowed
+                let blocked = !controlAllowed && (m == .background || m == .drive)
+                let disabled = blocked || m == .drive && !driveAllowed
+                let selected = !controlAllowed && (mode == .background || mode == .drive) ? m == .guide : mode == m
                 Button { if !disabled { mode = m } } label: {
                     Text(m.title)
-                        .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
+                        .font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .foregroundStyle(disabled ? P.ink3 : P.ink)
                         .frame(maxWidth: .infinity)
                         .frame(height: 24)
                         .background {
-                            if mode == m {
+                            if selected {
                                 RoundedRectangle(cornerRadius: Theme.Radius.segment).fill(P.surface)
                                     .shadow(color: .black.opacity(0.08), radius: 1.5, y: 1)
                             }
@@ -53,9 +56,11 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .disabled(disabled)
+                .help(blocked ? "Review Session permissions to allow control and Input Monitoring." :
+                      disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
                 .accessibilityLabel(m.title)
-                .accessibilityAddTraits(mode == m ? .isSelected : [])
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(2)

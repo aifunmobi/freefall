@@ -3,6 +3,11 @@ import Foundation
 import FreefallCore
 
 public struct SessionConfig {
+    /// A snapshot. A permissions change closes this client before it can be reused.
+    public var access = SessionAccess()
+    /// The app checks the providers reported by every brain (including an
+    /// external one) before allowing it to receive audio or commands.
+    public var waitForRecipients = false
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
@@ -61,9 +66,8 @@ public struct SessionConfig {
     public var onDeviceSpeech: OnDeviceRecognizer?
     /// The language Apple's on-device speech listens for.
     public var speechLocale: Locale = .current
-    /// Install the listen-only takeover tap. Drive always installs it; only
-    /// the app's `--self-test` (a dry run) turns it off, so the test never
-    /// asks for Input Monitoring.
+    /// Install the listen-only takeover tap. Drive needs this tap. Denying
+    /// Input Monitoring in Session permissions limits acting modes to Guide.
     public var inputTap = true
     /// With capture off: send a plain gray frame twice a second instead of
     /// the screen. Only the app's `--self-test` uses it, with the scripted
@@ -74,6 +78,22 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// The onboarding demo and self-test only use synthetic frames. They
+    /// have no microphone, input, app context, or access to task memory.
+    var synthetic: Bool { blankFrames && !captureEnabled && mode == .dryRun }
+
+    func applyingAccess() -> Self {
+        var result = self
+        result.mode = access.limiting(mode)
+        if !access.allows(.control) || !access.allows(.inputMonitoring) { result.driveConsent = false }
+        if !access.allows(.inputMonitoring) || synthetic { result.inputTap = false }
+        if !access.allows(.microphone) || synthetic {
+            result.sendsMicrophone = false
+            result.onDeviceSpeech = nil
+        }
+        if synthetic { result.targetApp = nil }
+        return result
+    }
     public init() {}
 }
 
@@ -153,10 +173,16 @@ public final class ClientSession {
         set { generationLock.withLock { _generation = newValue } }
     }
     private var _generation = UUID()
+    private var closed = false
+    // Read on the microphone and executor queues too. Closing is permanent,
+    // unlike Stop, which the next intentional request can resume.
+    var accessValid: Bool {
+        !generationLock.withLock { closed } && (config.synthetic || config.access.permitsConnection())
+    }
     private let generationLock = NSLock()
 
     func backend(for command: WireCommand) -> Executor? {
-        guard !stopped else { return nil }
+        guard !stopped, accessValid else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -193,7 +219,7 @@ public final class ClientSession {
     /// run. With an owner token only once the brain proved it; a brain the
     /// user chose (no token) as before, though capture still waits for
     /// session.created.
-    var mayTalk: Bool { brainVerified || config.ownerToken == nil }
+    var mayTalk: Bool { accessValid && (brainVerified || (config.ownerToken == nil && !config.waitForRecipients)) }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -208,6 +234,7 @@ public final class ClientSession {
     }
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
+        let config = config.applyingAccess()
         self.config = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
@@ -273,6 +300,10 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        guard accessValid else {
+            events.disconnected("Check Session permissions before connecting.")
+            return
+        }
         KeyboardLayout.shared.warmUp()
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
@@ -281,8 +312,9 @@ public final class ClientSession {
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
+            guard let self else { return }
+            self.close()
+            self.events.disconnected(why)
         }
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
@@ -323,7 +355,17 @@ public final class ClientSession {
     }
 
     public func close() {
+        let shouldClose = generationLock.withLock {
+            if closed { return false }
+            closed = true
+            return true
+        }
+        guard shouldClose else { return }
         cancelSpeechFallback()
+        stopSpeaking()
+        if live != nil { voice.flush() }
+        overlay?.model.answerConfirm(false)
+        connection.onMedia = nil
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -343,6 +385,7 @@ public final class ClientSession {
     }
 
     func opened() {
+        guard accessValid else { return }
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
@@ -378,6 +421,7 @@ public final class ClientSession {
     /// the owner token first; anything else listening on its port gets no
     /// frame, no state and no input.
     func created(_ c: SessionCreated) -> Bool {
+        guard accessValid else { return false }
         if let expected = expectedBrainProof {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
@@ -388,13 +432,21 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        return true
+    }
+
+    // The app checks the brain's actual recipients in events.connected.
+    // It may close immediately. Only then may capture, state and AX start.
+    private func startSharing() {
+        guard accessValid else { return }
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
             startBlankFrames()
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
-        return true
+        if !config.synthetic {
+            stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        }
     }
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
@@ -414,6 +466,7 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        guard accessValid, config.captureEnabled else { return }
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -507,6 +560,7 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        guard accessValid else { return }
         stopped = false
         tap?.resetKillSwitch()
     }
@@ -520,7 +574,7 @@ public final class ClientSession {
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
-        guard mayTalk else { return }
+        guard mayTalk, config.sendsMicrophone else { return }
         talk.keep(chunk)
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
@@ -603,6 +657,7 @@ public final class ClientSession {
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk() {
+        guard accessValid, config.sendsMicrophone else { return }
         cancelSpeechFallback()
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
@@ -612,7 +667,7 @@ public final class ClientSession {
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
         talk.end()
-        guard !stopped else { return }
+        guard !stopped, config.sendsMicrophone, accessValid else { return }
         let id = Envelope.newID()
         recordingID = id
         let p = Displays.pointer
@@ -624,6 +679,7 @@ public final class ClientSession {
 
     /// Planner context from the local memory ("" clears it on the brain).
     public func setMemory(_ text: String) {
+        guard !config.synthetic, text.isEmpty || config.access.allows(.memory) else { return }
         send(EventType.memorySet, ["text": text.prefixScalars(WireLimits.memoryChars)])  // the brain refuses longer
     }
 
@@ -632,7 +688,8 @@ public final class ClientSession {
     /// comes back down as a normal command. False when there is nothing to type.
     @discardableResult
     public func insertAnswer(_ text: String) -> Bool {
-        guard let t = AnswerText.forInsert(text) else { return false }
+        guard accessValid, config.access.allows(.control), config.access.allows(.inputMonitoring),
+              let t = AnswerText.forInsert(text) else { return false }
         resumeInput()
         insertPending = true
         send(EventType.answerInsert, ["text": t])
@@ -663,6 +720,7 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
+        guard accessValid, !config.synthetic, config.access.allows(.microphone) else { return }
         cancelSpeechFallback()
         stopped = false
         tap?.resetKillSwitch()
@@ -675,6 +733,7 @@ public final class ClientSession {
     }
 
     func answerAX(_ q: AXQuery) {
+        guard accessValid, !config.synthetic else { return }
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
@@ -683,6 +742,7 @@ public final class ClientSession {
         let mapping = latest
         let t0 = Date()
         axWork.async { [weak self] in
+            guard self?.accessValid == true else { return }
             let app = AXSearch.app(target: target, bound: bound)
             let (name, els) = AXSearch.elements(of: app, mapping: mapping)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
@@ -759,7 +819,7 @@ public final class ClientSession {
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        guard accessValid, !config.synthetic, config.targetApp != nil, !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -769,6 +829,7 @@ public final class ClientSession {
         readingElements = true
         let target = config.targetApp
         axWork.async { [weak self] in
+            guard self?.accessValid == true else { return }
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
             let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
@@ -863,7 +924,7 @@ public final class ClientSession {
     }
 
     func publishState(force: Bool = false) {
-        guard mayTalk else { return }
+        guard mayTalk, !config.synthetic else { return }
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
@@ -882,6 +943,7 @@ public final class ClientSession {
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard self?.accessValid == true else { return }
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
                     self?.lastFocus = f
@@ -913,6 +975,7 @@ public final class ClientSession {
             o["drive_consent"] = .bool(config.driveConsent)
             data = .object(o)
         }
+        guard accessValid else { return }
         connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
     }
 
@@ -929,6 +992,7 @@ public final class ClientSession {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
+                startSharing()
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
@@ -1208,7 +1272,7 @@ public final class ClientSession {
             let win = found.window
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
             DispatchQueue.main.async {
-                guard self.generation == ticket else { return }
+                guard self.generation == ticket, self.accessValid else { return }
                 if covers {
                     done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
                     return
@@ -1291,7 +1355,7 @@ public final class ClientSession {
         // Never block the serial input queue (and therefore Stop) on a wait.
         if case .wait(let ms) = command {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in
-                guard let self, self.generation == ticket else { return }
+                guard let self, self.generation == ticket, self.accessValid else { return }
                 self.finish(cmd, ExecOutcome(ok: true, via: "noop", postedAt: self.clock.now()))
             }
             return
@@ -1315,10 +1379,10 @@ public final class ClientSession {
         }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
-            guard let self, self.generation == ticket else { return }
+            guard let self, self.generation == ticket, self.accessValid else { return }
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
-                guard self.generation == ticket else { return }
+                guard self.generation == ticket, self.accessValid else { return }
                 self.finish(cmd, out)
             }
         }
@@ -1340,11 +1404,11 @@ public final class ClientSession {
         }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
-            guard let self, self.generation == ticket else { return }
+            guard let self, self.generation == ticket, self.accessValid else { return }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {
-                guard self.generation == ticket else { return }
+                guard self.generation == ticket, self.accessValid else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
                     self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return

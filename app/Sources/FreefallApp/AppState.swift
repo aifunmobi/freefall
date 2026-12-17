@@ -149,6 +149,11 @@ final class AppState: ObservableObject {
     static var memoryDirectory = MemoryStore.defaultDirectory
     static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
 
+    @Published private(set) var sessionAccess: SessionAccess
+    var showSessionPermissions: () -> Void = {}
+    private var accessTimer: Timer?
+    private(set) var sessionEnded = false
+
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
@@ -156,6 +161,7 @@ final class AppState: ObservableObject {
                 if listening { finishListening() }
                 finishDisconnectedTasks()
                 active.close()
+                if !firstLook { retireSessionGrants() }
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
@@ -205,7 +211,12 @@ final class AppState: ObservableObject {
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
-    @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    @Published var letModelSeeFreefall: Bool {
+        didSet {
+            defaults.set(letModelSeeFreefall, forKey: "seeFreefall")
+            captureChanged(oldValue != letModelSeeFreefall)
+        }
+    }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
@@ -419,12 +430,7 @@ final class AppState: ObservableObject {
     /// Where `codex` is and what it runs with; nil when it is not installed. Replaced in tests.
     lazy var findCodex: () -> CodexLaunch? = { AppState.codexLaunch() }
     /// Restart our brain so its Codex app-server reads a new sign-in; replaced in tests.
-    lazy var restartBrainForNewSignIn: () -> Void = { [unowned self] in
-        DispatchQueue.global().async { [self] in
-            brain.stop()
-            DispatchQueue.main.async { self.connect() }  // connect() still waits for the disclosure
-        }
-    }
+    lazy var restartBrainForNewSignIn: () -> Void = { [unowned self] in self.restartAndReconnect() }
     /// Writes what the app found for `freefall-client doctor`; replaced in tests so no file is written.
     var recordReadiness: (InputReadiness.Status) -> Void = { InputReadiness.write($0) }
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
@@ -459,6 +465,7 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
+        sessionAccess = SessionAccess(from: store)
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
@@ -548,7 +555,10 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        scheduleAccessExpiry()
     }
+
+    deinit { accessTimer?.invalidate() }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
     static var symbolicHotKeys: [String: Any]? {
@@ -634,7 +644,7 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: memoryAllowed)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -691,7 +701,8 @@ final class AppState: ObservableObject {
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
     var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+        sessionAccess.limiting(BrainLaunch.effectiveMode(requested: forcedMode ?? mode,
+                                                       provider: provider, driveConsent: driveConsent))
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -715,6 +726,7 @@ final class AppState: ObservableObject {
         let permissions = currentPermissions()
         recordStatus(permissions)
         guard !quietSessions else { return nil }
+        if let limit = accessProblem(microphone: input == .spoken) { return limit }
         return InputReadiness.blocking(permissions, for: input)
     }
 
@@ -746,12 +758,107 @@ final class AppState: ObservableObject {
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
+    // MARK: - Session permissions
+
+    var sessionOpen: Bool { status == .connected || status == .connecting }
+    var microphoneAllowed: Bool { sessionAccess.permitsConnection() && sessionAccess.allows(.microphone) }
+    var memoryAllowed: Bool { companion.memoryEnabled && sessionAccess.allows(.memory) }
+    var controlAllowed: Bool { sessionAccess.limiting(.background) == .background }
+
+    /// Session limits never replace the OS checks or the provider disclosure.
+    func accessProblem(microphone: Bool = false) -> InputReadiness.Problem? {
+        if !sessionAccess.allows(.screen) { return InputReadiness.sessionLimit("Screen sharing") }
+        if !sessionAccess.allows(.accessibility) { return InputReadiness.sessionLimit("Accessibility") }
+        if microphone, !sessionAccess.allows(.microphone) { return InputReadiness.sessionLimit("Microphone") }
+        if sessionAccess.expired() { return InputReadiness.sessionLimit("Day access") }
+        return nil
+    }
+
+    /// Apply a complete selection in one step. A connected client is replaced,
+    /// so it cannot reuse its capture, queue, memory or pre-change mode. Only
+    /// this explicit Apply can grant Session again on the replacement.
+    func applySessionAccess(_ selection: SessionAccess) {
+        var next = selection
+        next.expire()
+        guard sessionAccess != next else { return }
+        let restart = sessionOpen && !firstLook
+        endSession()
+        storeAccess(next)
+        if restart && next.permitsConnection() { connect() }
+    }
+
+    private func storeAccess(_ access: SessionAccess) {
+        sessionAccess = access
+        access.save(to: defaults)
+        scheduleAccessExpiry()
+    }
+
+    private func scheduleAccessExpiry() {
+        accessTimer?.invalidate()
+        accessTimer = nil
+        guard let date = sessionAccess.nextExpiry else { return }
+        let timer = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
+            self?.refreshSessionAccess()
+        }
+        accessTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Also called on wake, clock changes and activation. A stale client
+    /// independently refuses frames, audio and commands past the deadline.
+    func refreshSessionAccess(at now: Date = Date()) {
+        guard sessionAccess.expired(at: now) else { scheduleAccessExpiry(); return }
+        if sessionOpen || listening || live || reconnectAttempt > 0 {
+            endSession(at: now)
+            notify(CompanionNotice(short: "Day access expired",
+                                   full: "The session ended. Review Session permissions before reconnecting."), state: .paused)
+        } else {
+            var next = sessionAccess
+            next.expire(at: now)
+            storeAccess(next)
+        }
+    }
+
+    private func retireSessionGrants(at now: Date = Date()) {
+        var next = sessionAccess
+        next.expire(at: now, endingSession: true)
+        if next != sessionAccess { storeAccess(next) }
+        if !microphoneAllowed && (live || listening || wantsLive) { cancelAudioInput() }
+    }
+
+    /// Unlike Stop (cancel work), this also ends sharing, cancels reconnects
+    /// and forgets any grants that belonged only to the session.
+    func endSession(at now: Date = Date()) {
+        sessionEnded = true
+        connectionAttempt = UUID()
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        reconnectAttempt = 0
+        needsDisclosure = false
+        cancelAudioInput()
+        finishDisconnectedTasks()
+        failPending("Session ended.")
+        session?.close()
+        session = nil
+        brainSession = nil
+        brainNote = nil
+        insertPending = false
+        label = .idle
+        status = .off
+        overlay.model.clearInk()
+        overlay.drawing.store.clear(byUser: false)
+        overlay.model.set(state: .idle)
+        retireSessionGrants(at: now)
+    }
+
     // MARK: - Session
 
     private var connectionAttempt = UUID()
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        if sessionAccess.expired() { refreshSessionAccess() }
+        sessionEnded = false
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -760,10 +867,12 @@ final class AppState: ObservableObject {
         if listening { finishListening() }
         finishDisconnectedTasks()
         session?.close()
+        if session != nil && !firstLook { retireSessionGrants() }
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsDecider = nil
+        guard mayOpenSession() else { return }
         // Nothing is captured or sent before the user accepted the disclosure.
         // The first look is the one exception: it captures nothing, its brain
         // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
@@ -859,9 +968,17 @@ final class AppState: ObservableObject {
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
         case .restart:
-            DispatchQueue.global().async { [self] in
-                brain.stop()
-                DispatchQueue.main.async { self.connect() }
+            restartAndReconnect()
+        }
+    }
+
+    private func restartAndReconnect() {
+        let attempt = connectionAttempt
+        DispatchQueue.global().async { [self] in
+            brain.stop()
+            DispatchQueue.main.async {
+                guard self.connectionAttempt == attempt, !self.sessionEnded else { return }
+                self.connect()
             }
         }
     }
@@ -907,7 +1024,20 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Recheck after the asynchronous brain launch too.
+    private func mayOpenSession() -> Bool {
+        if quietSessions || firstLook || sessionAccess.permitsConnection() { return true }
+        let why = accessProblem()?.full ?? "Review Session permissions."
+        status = .off
+        brainNote = nil
+        reconnectAttempt = 0
+        failPending(why)
+        cancelAudioInput()
+        return false
+    }
+
     func openSession(at url: URL) {
+        guard mayOpenSession() else { return }
         session?.close()
         session = nil
         var cfg = SessionConfig()
@@ -929,6 +1059,8 @@ final class AppState: ObservableObject {
         } else {
             cfg.brainURL = url
         }
+        cfg.access = sessionAccess
+        cfg.waitForRecipients = true
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
@@ -963,6 +1095,11 @@ final class AppState: ObservableObject {
     func wire(_ s: ClientSession) {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
+            guard self.mayOpenSession() else {
+                s.close()
+                self.session = nil
+                return
+            }
             self.status = .connected
             if self.brainSession != created.session { self.finishDisconnectedTasks() }
             self.brainSession = created.session
@@ -983,6 +1120,7 @@ final class AppState: ObservableObject {
                 s.close()
                 self.session = nil
                 self.status = .off
+                if self.listening { self.finishListening() }
                 if self.live { self.endLive(notify: false) }
                 self.needsDisclosure = true
                 self.showDisclosure()
@@ -1016,11 +1154,14 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.finishDisconnectedTasks()
+            self.session = nil
+            if !self.firstLook { self.retireSessionGrants() }
             self.status = .unreachable(why)
             self.failPending(why)
             if self.listening { self.finishListening() }
             if self.live { self.endLive(notify: false) }
-            if lost { self.recover(after: why) }
+            if lost && self.sessionAccess.permitsConnection() { self.recover(after: why) }
+            else { self.reconnectAttempt = 0 }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -1154,6 +1295,8 @@ final class AppState: ObservableObject {
         var cfg = base
         cfg.captureEnabled = false
         cfg.blankFrames = true
+        cfg.mode = .dryRun
+        cfg.sendsMicrophone = false
         cfg.inputTap = false
         cfg.flyToTargets = drawOnScreen && base.flyToTargets
         cfg.speakLive = false
@@ -1365,6 +1508,11 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if let problem = accessProblem(microphone: true) {
+            wantsLive = false
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1415,7 +1563,8 @@ final class AppState: ObservableObject {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
         }
-        if session == nil || status != .connected { connect() }
+        if !sessionOpen { connect() }
+        guard sessionOpen, microphoneAllowed else { return }
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
@@ -1516,6 +1665,10 @@ final class AppState: ObservableObject {
     /// focus goes back to that app.
     func insertAnswer(after delay: TimeInterval = 0.35) {
         guard let answer else { return }
+        guard controlAllowed else {
+            answerNote = "Computer control is off in Session permissions."
+            return
+        }
         guard let session, status == .connected else {
             answerNote = "Not connected to the brain."
             return
@@ -1541,12 +1694,13 @@ final class AppState: ObservableObject {
     var rememberedTaskIDs = Set<String>()
 
     func remember(task: String) {
+        guard sessionAccess.allows(.memory) else { return }
         memory.record(task: task)
         sendMemory()
     }
 
     /// The planner context for the brain: the memory when on, else "".
-    var memoryContext: String { companion.memoryEnabled ? memory.context() : "" }
+    var memoryContext: String { memoryAllowed ? memory.context() : "" }
 
     func sendMemory() {
         guard status == .connected else { return }
@@ -1564,7 +1718,7 @@ final class AppState: ObservableObject {
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
+        if MemoryPolicy.remembers(t, memoryOn: memoryAllowed, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
