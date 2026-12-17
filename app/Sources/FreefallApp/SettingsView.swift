@@ -498,9 +498,13 @@ struct SettingsView: View {
             Toggle(isOn: $state.companion.memoryEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Remember my recent tasks and preferences")
-                    Text("Kept only on this Mac in ~/.freefall/memory.json (readable by you alone). A short summary goes to the model you picked with each request, so it plans with your context. Nothing else leaves the Mac.")
+                    Text("Freefall saves tasks in ~/.freefall/memory.json. When Task memory is allowed, your model receives a short summary with each request.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
+            }
+            if !state.sessionAccess.allows(.memory) {
+                Text("Task memory is off in Session permissions. History and app notes have separate settings.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             if memoryContents.isEmpty {
                 Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)

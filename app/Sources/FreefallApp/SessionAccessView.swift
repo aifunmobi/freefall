@@ -56,7 +56,8 @@ struct SessionAccessView: View {
 
     private var effect: String {
         if !selection.permitsConnection() {
-            return "Sharing is paused. Freefall needs Screen sharing and Accessibility together to protect password fields."
+            let status = changed && active ? "Applying will pause sharing." : "Sharing is paused."
+            return status + " Freefall needs Screen sharing and Accessibility together to protect password fields."
         }
         if !selection.allows(.inputMonitoring) {
             return "Actions and double Escape are off. Use Stop in the menu bar. Guide and Dry-run are still available."

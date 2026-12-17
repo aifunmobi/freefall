@@ -284,7 +284,8 @@ struct OnboardingView: View {
 
     var footerNote: String? {
         switch flow.step {
-        case .permissions: return "\(grantedCount) of 3 allowed"
+        case .permissions:
+            return requestedCount == 0 ? "Off in Freefall" : "\(grantedCount) of \(requestedCount) allowed"
         case .practice where !flow.canFinish(facts): return "Agree to what is sent first"
         default: return nil
         }
@@ -299,6 +300,9 @@ struct OnboardingView: View {
         case .agent: return Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
+            if requestedCount < 3 {
+                return Copy(title: "Your session permissions", subtitle: "Freefall only uses the permissions you allow here and in macOS.")
+            }
             return grantedCount == 3
                 ? Copy(title: "macOS permissions granted", subtitle: "Choose when Freefall can use each permission, or change it later in Settings.")
                 : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
@@ -380,7 +384,11 @@ struct OnboardingView: View {
     var axGranted: Bool { previewGrants?[0] ?? perms.accessibility }
     var screenGranted: Bool { previewGrants?[1] ?? perms.screen }
     var micGranted: Bool { previewGrants?[2] ?? (mic.status == .authorized) }
-    var grants: [Bool] { [axGranted, screenGranted, micGranted] }
+    var requested: [Bool] {
+        [SessionAccess.Capability.accessibility, .screen, .microphone].map { state.sessionAccess.allows($0) }
+    }
+    var requestedCount: Int { requested.filter { $0 }.count }
+    var grants: [Bool] { zip([axGranted, screenGranted, micGranted], requested).map { $0 && $1 } }
     var grantedCount: Int { grants.filter { $0 }.count }
 
     struct PermissionInfo {
@@ -397,11 +405,11 @@ struct OnboardingView: View {
     ]
 
     @ViewBuilder var permissionsStep: some View {
-        let focus = PermissionFocus.rows(grants)
+        let focus = PermissionFocus.rows(zip(grants, requested).map { $0 || !$1 })
         VStack(spacing: 10) {
             ForEach(0..<3, id: \.self) { i in
                 if focus[i] == .done {
-                    permissionDone(Self.permissionInfo[i])
+                    permissionDone(Self.permissionInfo[i], off: !requested[i])
                 } else {
                     permissionRow(i, current: focus[i] == .current)
                 }
@@ -410,26 +418,26 @@ struct OnboardingView: View {
         Button("Choose how long permissions last…", action: state.showSessionPermissions)
             .buttonStyle(OBTextButton(accent: true)).padding(.top, 10)
             .obControl("Session permissions", hint: "Choose Off, Session, Day or Always for each permission.")
-        if grantedCount < 3 {
+        if grantedCount < requestedCount {
             Text("You can allow access later in Settings > Privacy. Setup resumes here if you reopen Freefall.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     /// An allowed permission, folded to one line.
-    func permissionDone(_ p: PermissionInfo) -> some View {
+    func permissionDone(_ p: PermissionInfo, off: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: p.icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(OB.ink2)
                 .frame(width: 28).accessibilityHidden(true)
             Text(p.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
             Spacer()
-            OBStatusTag(on: true, onText: "Allowed")
+            OBStatusTag(on: !off, onText: "Allowed", offText: "Off in Freefall")
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 12).fill(OB.card))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.ok, lineWidth: 1.5))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(off ? OB.line : OB.ok, lineWidth: 1.5))
         .accessibilityElement(children: .ignore)
-        .obLabel("\(p.name): allowed")
+        .obLabel(off ? "\(p.name): off in Freefall" : "\(p.name): allowed")
     }
 
     func permissionRow(_ i: Int, current: Bool) -> some View {
@@ -499,7 +507,7 @@ struct OnboardingView: View {
                     hasKey ? state.runDemo() : state.runInstantDemo()
                 }
                 .buttonStyle(OBTextButton(accent: true))
-                .disabled(!flow.maySend(facts) || state.demo == .running)
+                .disabled(!flow.maySend(facts) || !state.sessionAccess.permitsConnection() || state.demo == .running)
                 .obControl(hasKey ? "Try a dry run on your own screen" : "Try \(AppState.instantDemoText) on your screen",
                            hint: "Dry run: Freefall looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
                 if let line = demoLine { Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2) }
@@ -534,8 +542,13 @@ struct OnboardingView: View {
                              launchAtLogin = state.loginItem.isOn
                              launchNote = state.loginItem.note
                          }), hint: "Starts Freefall when you log in")
-                OBSwitch(title: "Remember my recent tasks", detail: "Kept on this Mac. A short summary goes with each request.",
-                         isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
+                if state.sessionAccess.allows(.memory) {
+                    OBSwitch(title: "Remember my recent tasks", detail: "Kept on this Mac. A short summary goes with each request.",
+                             isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
+                } else {
+                    Text("Task memory is off in Session permissions.").font(.callout).foregroundStyle(OB.ink2)
+                        .obLabel("Task memory is off in Session permissions.")
+                }
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))

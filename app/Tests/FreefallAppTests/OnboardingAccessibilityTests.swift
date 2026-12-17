@@ -82,12 +82,12 @@ let expectedLabels: [OnboardingStep: [String]] = [
     .share: ["Step 1 of 3: Agent, what is sent", "What is sent, and to whom", "Freefall sends your screen",
              "Share: Whole screen", "Share: Private mode: one app", "Back", "I understand"],
     .permissions: ["Step 2 of 3: Permissions", "Let Freefall see, hear and act", "Accessibility: ", "Screen Recording: ",
-                   "Microphone: ", "Back", "Continue"],
+                   "Microphone: ", "Session permissions", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
              "Cloud speech to text", "Also speak replies", "Reply voice: On this Mac", "Reply voice: OpenAI",
              "Play a test reply", "Skip", "Continue"],
     .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
-                "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open Freefall from any app",
+                "Mode: Guide", "With Input Monitoring, press Escape twice to stop.", "asks first", "to open Freefall from any app",
                 "Open Freefall at login", "Remember my recent tasks", "Back", "Done"],
 ]
 
@@ -106,6 +106,21 @@ let expectedLabels: [OnboardingStep: [String]] = [
             if e.control { #expect(!(e.hint ?? "").isEmpty, "\(step.name): \"\(e.label)\" has no hint") }
         }
     }
+}
+
+@MainActor
+@Test func disabledPermissionsStayOffInSetupAndVoiceOverNamesTheAvailableStop() async {
+    let state = onboardingState()
+    var access = state.sessionAccess
+    for capability in [SessionAccess.Capability.microphone, .inputMonitoring, .memory] { access.set(capability, to: .off) }
+    state.applySessionAccess(access)
+    let permissions = await spoken(.permissions, state).map(\.label)
+    #expect(permissions.contains("Microphone: off in Freefall"))
+    #expect(!permissions.contains { $0 == "Allow Microphone" || $0 == "Open System Settings for Microphone" })
+    let labels = await spoken(.practice, state).map(\.label)
+    #expect(labels.contains("Use Stop in the menu bar to cancel a task."))
+    #expect(!labels.contains { $0.contains("Escape twice") || $0.contains("Mode: Background") })
+    #expect(labels.contains("Task memory is off in Session permissions."))
 }
 
 @MainActor
