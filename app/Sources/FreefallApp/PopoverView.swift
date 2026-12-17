@@ -44,7 +44,7 @@ struct PopoverView: View {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            if state.microphoneAllowed {
+            if state.microphoneAllowed && !state.live {
                 talkHint.padding(.horizontal, 14).padding(.top, 6)
             }
             if let note = state.talkMovedNote ?? state.shortcutNote {
@@ -171,19 +171,20 @@ struct PopoverView: View {
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button { state.toggleVoiceInput() } label: {
                 ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+                    Circle().fill(state.microphoneOpen ? P.canopy : Color.clear)
+                    Circle().stroke(state.microphoneOpen ? Color.clear : P.canopy, lineWidth: 1.2)
+                    Image(systemName: state.liveMuted ? "mic.slash.fill" : "mic.fill").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(state.microphoneOpen ? .white : P.canopy)
                 }
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
             .disabled(!state.microphoneAllowed)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .keyboardShortcut("d", modifiers: .command)
+            .accessibilityLabel(state.voiceAction)
+            .help(state.voiceAction + " (⌘D)")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -247,6 +248,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
                 Text(!state.microphoneAllowed ? "Off in Session permissions" :
+                     state.liveMuted ? "Microphone muted" :
                      state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while sharing your screen")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }

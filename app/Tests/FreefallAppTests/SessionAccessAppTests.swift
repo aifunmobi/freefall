@@ -11,7 +11,11 @@ private final class PermissionMic: MicrophoneStreaming {
     var deviceID: UInt32?
     var starts = 0, stops = 0
     func start() throws { starts += 1 }
-    func stop() { stops += 1 }
+    var tail: Data?
+    func stop() {
+        stops += 1
+        if let tail { onChunk?(tail) }
+    }
 }
 
 @MainActor
@@ -202,6 +206,88 @@ struct SessionAccessAppTests {
             #expect(state.memoryContext == before)
             state.companion.memoryEnabled = false
             #expect(state.memoryContext.isEmpty)
+        }
+    }
+
+    @Test func liveMuteClosesHardwareButKeepsTheSessionAndDraft() throws {
+        try withApp { state, mic in
+            let client = attach(state)
+            state.setLive(true)
+            state.draft = "Keep this text"
+            mic.onChunk?(Data([1, 0]))
+            let late = mic.onChunk
+            let events = client.connection.sentEvents
+            #expect(client.connection.sentFrames == 1)
+            state.toggleVoiceInput()
+            late?(Data([2, 0]))
+            #expect(state.live && state.liveMuted && !state.microphoneOpen)
+            #expect(!state.menuBarActivity.microphoneOpen && !client.stopped)
+            #expect(mic.stops == 1 && client.connection.sentFrames == 1)
+            #expect(client.connection.sentEvents == events)
+            state.toggleVoiceInput()
+            late?(Data([3, 0]))
+            mic.onChunk?(Data([4, 0]))
+            #expect(mic.starts == 2 && client.connection.sentFrames == 2)
+            #expect(!state.liveMuted && state.microphoneOpen && state.session === client)
+            #expect(state.draft == "Keep this text")
+            state.setLiveMuted(true)
+            state.endSession()
+            #expect(!state.live && !state.liveMuted && mic.stops == 2)
+        }
+    }
+
+    @Test func pushDuringStartupIsSentOnceAfterConsentEvenIfAlreadyReleased() throws {
+        try withApp { state, mic in
+            state.ensureBrain = { _, _ in }
+            state.startListening()
+            #expect(state.listening && state.status == .connecting)
+            mic.onChunk?(Data([1, 0]))
+            mic.tail = Data([2, 0])
+            state.stopListening()
+            let client = attach(state)
+            var sent: [String] = []
+            client.connection.sentTap = { sent.append($0.type) }
+            #expect(client.connection.sentFrames == 0)
+            client.events.connected(SessionCreated(session: "connected"))
+            #expect(client.connection.sentFrames == 2)
+            #expect(sent.filter { $0 == EventType.inputAudioEnd }.count == 1)
+            state.stopListening()
+            #expect(sent.filter { $0 == EventType.inputAudioEnd }.count == 1)
+        }
+    }
+
+    @Test func cancelledStartupTalkNeverReachesTheNextSession() throws {
+        try withApp { state, mic in
+            state.ensureBrain = { _, _ in }
+            state.startListening()
+            mic.onChunk?(Data([1, 0]))
+            mic.tail = Data([2, 0])
+            state.stop()
+            let client = attach(state)
+            client.events.connected(SessionCreated(session: "fresh"))
+            #expect(client.connection.sentFrames == 0)
+            state.startListening()
+            state.stopListening()
+            #expect(client.connection.sentFrames == 1)
+        }
+    }
+
+    @Test func pendingVoiceIsNeverForwardedToANewProviderAfterDisclosureChanges() throws {
+        try withApp { state, mic in
+            state.provider = "Local"
+            state.model = "qwen2.5vl:7b"
+            state.ensureBrain = { _, _ in }
+            state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+            state.startListening()
+            mic.onChunk?(Data([1, 0]))
+            state.stopListening()
+            let client = attach(state)
+            client.events.connected(SessionCreated(session: "foreign", provider: "anthropic:test"))
+            #expect(state.needsDisclosure && client.stopped && client.connection.sentFrames == 0)
+            state.acceptDisclosure()
+            let next = attach(state)
+            next.events.connected(SessionCreated(session: "accepted", provider: "anthropic:test"))
+            #expect(next.connection.sentFrames == 0)
         }
     }
 
