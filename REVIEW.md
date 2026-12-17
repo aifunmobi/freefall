@@ -79,10 +79,11 @@ These are proposals, in priority order. Each includes an observable way to decid
 
 | Check | Local result on the development Mac |
 |---|---|
-| Python | 5,107 passed, 44 skipped. 89.73% line coverage. The ten protocol checks also passed separately. Ruff and mypy passed across the configured targets. |
+| Python | The default run passed 5,107 tests with 44 skips. A fresh checkout with portable PowerShell passed 5,116 tests with 35 skips. Both had 89.73% line coverage. The ten protocol checks passed separately. Ruff and mypy passed across the configured targets. |
+| Clean source install | Installed the final source in a separate home folder with an ad hoc debug build. Verified the virtual environment path, signature, diagnostic command and a five-step offline demo. |
 | Rust | 328 test passes in debug and two in the release timing suite, including the test skipped by design in debug. These are executions across profiles. Windows and Linux were cross-checked from macOS. |
-| Swift | 807 passed and eight opt-in tests skipped in the default run. Six of those eight passed separately, as detailed below. The two remaining checks use the login Keychain or a live account. |
-| Mac packaging | The standalone app and the copy on a read-only disk image passed offline startup and a five-step demo. Provider disclosure blocked the first request until accepted in the test. Both loaded bundled Python 3.13.18. Signature integrity and the image checksum passed. The build is signed ad hoc and has no Apple notarization. Gatekeeper rejected the assessment as expected for this build. |
+| Swift | 808 passed and eight opt-in tests skipped in the default run. Six of those eight passed separately, as detailed below. The two remaining checks use the login Keychain or a live account. |
+| Mac packaging | The standalone app and the copy on a read-only disk image passed offline startup and a five-step demo. The delivered app also passed from a different working directory with a separate test home and only system tools on its search path. Provider disclosure blocked the first request until accepted in the test. Both loaded bundled Python 3.13.18. Signature integrity and the image checksum passed. The build is signed ad hoc and has no Apple notarization. Gatekeeper rejected the assessment as expected for this build. |
 
 The offline benchmark used the Python brain on Apple silicon with recorded speech, a simulated application and scripted provider delays. Nine recordings were replayed ten times each. No endpoint was early or missing within three seconds. The clean clips ended 520–540 ms after speech. A fan extended detection to 820 ms and a cough to 1,780 ms.
 
@@ -98,10 +99,13 @@ The still-screen runs used voice activity detection. The changing-screen runs us
 
 The [hosted CI run for the first fork build](https://github.com/aifunmobi/freefall/actions/runs/50136602183) also passed the Windows client and desktop tests, Windows installer build and install check, Linux X11 and accessibility tests against two GTK windows, PipeWire build and Linux AppImage packaging. These jobs ran on GitHub-hosted machines. The first run also exposed the PowerShell and Windows test issues above. After fixing those tests, 65 targeted checks passed on this Mac with portable PowerShell, with only the Windows command-shell check skipped. The frame retry case also passed 250 times on independent event loops. GitHub reported that its four Mac jobs could not obtain runners. The local Mac runs included the later browser navigation change.
 
+The [second hosted run on commit 42fb179](https://github.com/aifunmobi/freefall/actions/runs/50139843142/attempts/1) verified the test repairs. Windows passed 5,033 Python tests with 116 skips. Ubuntu passed 5,113 with 38 skips. The seven Windows failures and four Ubuntu failures from the first run were resolved. Both native Rust jobs also passed, along with the Windows and Linux desktop and packaging checks. All 12 jobs that started passed. The dependency review only runs on pull requests. GitHub marked this attempt unsuccessful because its four Apple silicon jobs could not acquire hosted runners. A request to rerun failed jobs listed no new jobs. The run overview showed a queue while GitHub reported the only attempt as complete, so the link above goes directly to its results. Swift, Python, Rust and a clean installation were verified locally on Apple silicon.
+
 ### Mac desktop checks
 
 - **DesktopFixtureTests** launched only the project’s own two-pane test app. The first run missed the pane map while the test window was opening. The test now waits for stable bounds and feeds the actual scanner’s two regions to ScreenCaptureKit and Apple Vision. It recognized Codex on the left and Claude Code on the right without importing screen text as arguments or paths.
 - **WorkspacePlanTests** created an isolated four-pane tmux layout, duplicated it in a second server, compared the active pane, positions and working folders, and checked client discovery through a test pseudo-terminal. The test stops its private servers.
+- [**WorkflowRecordingTests**](app/Tests/FreefallAppTests/WorkflowRecordingTests.swift) used nine private pseudo-terminals to check both features. Three shells ran inert binaries named for the coding tools. Freefall identified the foreground processes and their working folders, recorded the launches and three layout changes, and reopened the serialized workflow. The replay and a separate snapshot each started three new copies in independent shells. The test checked the six copies against the originals, including directory identity, and verified the planned positions in thirds. It also passed five consecutive reruns. This test uses real process discovery and simulated window geometry.
 - **DesktopReplayTests** checked the three installed program paths without starting any agent. The AppleScript templates were compiled against the available app dictionaries. Simulated Apple Event responses exercised three launches and three moves. A second test drove a nine-step observation through planning, then executed the generated shell commands under isolated zsh processes with temporary stand-ins. Each reported the correct working folder and five literal arguments, including spaces, quotes and an empty value. Window placement in this test used simulated responses. No personal Terminal windows were used.
 - Opt-in native Accessibility, transient-target and Guide checks passed with the project’s test app. The Guide check used synthetic screen content and an offline provider. Local tests also rendered the command bar, permissions, workspace, workflow and review windows in light and dark mode.
 
@@ -112,6 +116,10 @@ On a configured Mac development machine, follow [CONTRIBUTING.md](CONTRIBUTING.m
 ```bash
 make ci check-linux
 FREEFALL_SIGNING=adhoc make dmg dmg-check
+
+# With tmux installed, run the nine-terminal test on its own.
+# It uses a private server and three copies of a test program that sleeps.
+app/scripts/test.sh --filter identifyAndRecreateThreeForegroundProgramsOnFreshTTYs
 
 # Optional local tests on a Mac that already allows Accessibility and screen capture.
 # The app bundle build above also builds FixtureApp. No AI agents are launched.
