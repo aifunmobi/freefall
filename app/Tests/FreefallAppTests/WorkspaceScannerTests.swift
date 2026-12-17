@@ -68,12 +68,12 @@ struct WorkspaceScannerTests {
         let app = source(WorkspaceScripts.terminal)
         let layouts = ["/dev/ttys002": TerminalMultiplexer.Layout(raw: "100x20", panes: panes)]
         let result = app.describe(on: desktop, metadata: tab, tmux: layouts, includeWeb: false) { _, names in
-            .init(tool: WorkspaceProcess.identify(names: names), directory: "/Users/example", evidence: .process)
+            .init(tool: WorkspaceProcess.identify(names: names), directory: "/tmp/example", evidence: .process)
         }
         #expect(desktop.frame(for: result.region) == frame)
         #expect(result.panes.map(\.tool) == [.codex, .claude, .unknown])
         #expect(result.panes.map(\.tab) == [0, 1, 1])
-        #expect(result.panes.map(\.directory) == ["/Users/example", "/tmp", "/usr"])
+        #expect(result.panes.map(\.directory) == ["/tmp/example", "/tmp", "/usr"])
         #expect(result.layouts == [1: "100x20"])
         #expect(result.activeTab == 1)
         #expect(result.needsReview)

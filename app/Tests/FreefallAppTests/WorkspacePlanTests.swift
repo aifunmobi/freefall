@@ -33,7 +33,7 @@ struct WorkspacePlanTests {
     }
 
     @Test func deferUnknownOrSensitiveTargets() {
-        for raw in ["https://user:pass@domain.com", "javascript:hello", "file:///private/p", "https://example.org/?token=s",
+        for raw in ["https://user:pass@example.com", "javascript:hello", "file:///private/p", "https://example.org/?token=s",
                     "https://www.example.org/#auth", "data:text/plain,stop"] {
             #expect(WorkspaceSafety.webPage(raw) == nil)
         }

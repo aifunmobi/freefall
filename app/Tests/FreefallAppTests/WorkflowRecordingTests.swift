@@ -15,7 +15,7 @@ struct WorkflowRecordingTests {
     }
 
     @Test func recordThreeAgentsThenTileLikeTheDemonstration() throws {
-        let background = ("88/2", Self.terminal(.shell, "/Users/background"))
+        let background = ("88/2", Self.terminal(.shell, "/tmp/background"))
         var recorder = WorkflowRecording(name: "Three terminals", baseline: observation([background]))
         var desktop = [background]
         let tools: [WorkspaceTool] = [.codex, .claude, .gemini]
