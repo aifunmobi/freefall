@@ -90,13 +90,15 @@ final class UpdateController: NSObject {
 
     // MARK: - Menu
 
+    static let upstreamNotice = "Installing this upstream release replaces this fork. You will lose its command bar and session permission controls."
+
     var menuTitle: String {
         switch phase {
-        case .idle: return "Check for Updates…"
-        case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
+        case .idle: return "Check for Upstream Updates…"
+        case .checking: return "Checking Upstream…"
+        case .available(let o): return "Download Upstream Freefall \(o.version)…"
         case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
+        case .ready(let o, _): return "Restart to Install Upstream Freefall \(o.version)…"
         case .installing: return "Installing…"
         }
     }
@@ -151,7 +153,7 @@ final class UpdateController: NSObject {
         case .notifyOnly:
             if case .available(let o) = outcome {
                 phase = .available(o)
-                state.updateNote = "Freefall \(o.version) is available (you have \(o.current))."
+                state.updateNote = "Upstream Freefall \(o.version) is available (you have \(o.current))."
             }
         case .tellUser(let words):
             switch outcome {
@@ -166,10 +168,10 @@ final class UpdateController: NSObject {
 
     func askToDownload(_ o: UpdateCheck.Offer) {
         state.updateNote = nil
-        let a = alert("Freefall \(o.version) is available (you have \(o.current)). Download?",
+        let a = alert("Upstream Freefall \(o.version) is available (you have \(o.current)). Download?",
                       "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. "
-                      + "Freefall checks its signature before anything is installed.",
-                      buttons: ["Download", "Later", "Release notes"])
+                      + "Freefall checks its signature before installation.\n\n" + Self.upstreamNotice,
+                      buttons: ["Download", "Later", "Release notes"], safeDefault: 1)
         switch a {
         case .alertFirstButtonReturn: download(o)
         case .alertThirdButtonReturn: if let u = o.notesURL { NSWorkspace.shared.open(u) }
@@ -217,7 +219,7 @@ final class UpdateController: NSObject {
     }
 
     func askToRestart(_ o: UpdateCheck.Offer, _ s: UpdateInstaller.Staged) {
-        var info = "Freefall \(o.version) is downloaded and verified. Freefall quits and opens again."
+        var info = "Upstream Freefall \(o.version) is downloaded and verified.\n\n" + Self.upstreamNotice
         if let note = s.note { info += "\n\n" + note }
         let a = alert("Ready. Restart and install?", info, buttons: ["Restart", "Later"], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }

@@ -126,7 +126,16 @@ import Testing
                                 host: "127.0.0.1", port: 8765, providerSpec: "fake:demo", exists: { files.contains($0) })
     }
 
-    @Test func prefersRecordedVenvThenVenvNextToTheApp() throws {
+    @Test func aCheckoutUsesItsOwnBrainEvenAfterAnotherSourceInstall() throws {
+        let old = BrainLaunch.Install(python: "/x/.venv/bin/python", root: "/x")
+        let files: Set<String> = [try #require(old.python), "/x/pyproject.toml", "/src/freefall/src/freefall/cli.py",
+                                  "/src/freefall/pyproject.toml", "/src/freefall/.venv/bin/python"]
+        #expect(try command(old, files: files).executable == "/src/freefall/.venv/bin/python")
+        #expect(try command(old, files: files.subtracting(["/src/freefall/src/freefall/cli.py"])).executable == old.python)
+        #expect(try command(old, files: files.union([BrainLaunch.bundledPython(bundlePath: app)])).bundled)
+    }
+
+    @Test func prefersRecordedVenvWhenThereIsNoNearbyCheckout() throws {
         #expect(BrainLaunch.rootNextTo(bundlePath: app) == "/src/freefall")
         let recorded = try command(.init(python: "/x/.venv/bin/python", root: "/x"), files: ["/x/.venv/bin/python", "/x/pyproject.toml"])
         #expect(recorded.executable == "/x/.venv/bin/python")

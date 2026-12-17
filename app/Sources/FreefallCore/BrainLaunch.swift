@@ -403,8 +403,8 @@ public enum BrainLaunch {
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 
-    /// Pick the command: the brain bundled in the app (DMG build), then the
-    /// recorded venv Python, then the venv next to the app, then `uv run` in
+    /// Prefer the bundled brain (DMG build), then a source build's own
+    /// checkout, then the recorded installation and finally `uv run` in
     /// the repo. `exists` is injected for tests. The model goes as
     /// `--app-provider`: a model the user's config file names for the same
     /// service wins over the app's default (public #1276).
@@ -435,6 +435,13 @@ public enum BrainLaunch {
             return Command(executable: bundled, arguments: bundledFlags + cli, bundled: true)
         }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
+        // A different source install may own the per-user brain.json. Only
+        // prefer the sibling venv in the actual Freefall source layout.
+        if bundlePath.hasSuffix("/app/build/Freefall.app"),
+           exists(nearRoot + "/src/freefall/cli.py"), exists(nearRoot + "/pyproject.toml"),
+           exists(nearRoot + "/.venv/bin/python") {
+            return Command(executable: nearRoot + "/.venv/bin/python", arguments: cli)
+        }
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
         if let py = pythons.compactMap({ $0 }).first(where: exists) {

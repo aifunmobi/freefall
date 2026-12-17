@@ -479,8 +479,8 @@ struct SettingsView: View {
             if let launchNote { Text(launchNote).font(T.callout).foregroundStyle(P.ink2) }
             Toggle(isOn: $state.updateDaily) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Check for updates once a day")
-                    Text("Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu.")
+                    Text("Check for upstream updates once a day")
+                    Text("Asks GitHub about releases from the original Freefall project. Installing one replaces this fork and its session controls. Downloads need your approval.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
