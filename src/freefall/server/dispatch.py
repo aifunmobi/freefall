@@ -656,9 +656,16 @@ class SessionBrain(Brain):
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
+        if not isinstance(lines, (list, tuple)):
             raise ValueError("invalid command batch")
+        commands = []
+        for line in lines:
+            if not isinstance(line, str) or "\n" in line or "\r" in line:
+                raise ValueError("invalid command batch")
+            command = parse_line(line, width=frame.width, height=frame.height, elements=table)
+            if not isinstance(command, Command):
+                raise ValueError("invalid command batch")
+            commands.append(command)
         self.task = "Direct commands"
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)

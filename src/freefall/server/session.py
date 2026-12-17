@@ -9,6 +9,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
+from collections.abc import Awaitable
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
@@ -156,14 +157,27 @@ class NoModel:
         raise RuntimeError("instant commands never call a model")
 
 
+def _task_id(value: object) -> int:
+    """Only accept exact integer IDs. int() would silently truncate a float."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("invalid task id")
+    return value
+
+
 def _point(value):
     """A client-sent {x, y} in global points, or None."""
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+    if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
         return None
-    return {"x": float(x), "y": float(y)}
+    try:
+        x, y = float(x), float(y)
+    except OverflowError:
+        return None
+    return {"x": x, "y": y} if math.isfinite(x) and math.isfinite(y) else None
 
 
 def log(line: str) -> None:
@@ -508,7 +522,9 @@ class Session:
         process starts; nothing about the screen is sent. Any failure is left
         for the first request to report, as before."""
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            warm = getattr(get_provider(self.cfg.provider, self.cfg), "warm", None)
+            if warm is not None:
+                await warm()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -565,7 +581,7 @@ class Session:
             work = None
             if g.tripped and not self.guard_stopped:
                 self.guard_stopped = True
-                work = self.stop_for_guard()
+                work = self.stop_for_guard(g.tripped)
             elif not g.tripped and g.unknown and (self.guard_refresh is None or self.guard_refresh.done()):
                 work = self.refresh_guard()
             if work is not None:
@@ -890,14 +906,15 @@ class Session:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
-                key = int(d["task_id"])
-                if not self.tasks.get(key):
+                key = _task_id(d["task_id"])
+                task = self.tasks.get(key)
+                if task is None:
                     raise ValueError("unknown task")
                 if self.current == key or (event["type"] == "task.activate" and self.job and not self.job.done()):
                     await self.stop()
                 if event["type"] == "task.activate":
                     # Re-activation keeps the task's origin: a model-added task stays "model".
-                    await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
+                    await self.start(task.title, key=key, user=key in self.user_tasks)
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
@@ -1143,10 +1160,12 @@ class Session:
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            t = self.tasks.activate(key) if key is not None else self.tasks.add(text, activate=True)
+            if t is None:
+                raise ValueError("unknown task")
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1154,7 +1173,14 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+        if (
+            not routine
+            and user
+            and self.target_app
+            and self.private_capture
+            and "routines" in self.capabilities
+            and not b.cfg.guide
+        ):
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
@@ -1412,8 +1438,7 @@ class Session:
             status = "error"
             await self.task_crashed(t, exc)
         finally:
-            if self.telemetry:
-                self._log_instant(intent.kind, status, b.timings if b else ())
+            self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1421,6 +1446,8 @@ class Session:
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
+        if self.telemetry is None:
+            return
         try:
             for timing in timings:
                 safe = replace(timing, command=kind, extra={}, headers_t=None, line_start_t=None)
@@ -1513,6 +1540,7 @@ class Session:
                 name = redact(spec)
                 await self.emit("live.state", on=False, provider=name, error=first_reason)
                 raise LiveStartError(first_reason) from None
+        backend = agent.backend
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
@@ -1560,10 +1588,10 @@ class Session:
         except Exception as exc:
             self.last_error = f"guard refresh: {type(exc).__name__}: {exc}"[:300]
 
-    async def stop_for_guard(self):
+    async def stop_for_guard(self, reason):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        self.last_error = f"frame guard tripped: {reason}"
         await self.live_stop()
         await self.stop(False)
 
@@ -1673,7 +1701,7 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            waits = [asyncio.gather(*cancelled, return_exceptions=True)]
+            waits: list[Awaitable[object]] = [asyncio.gather(*cancelled, return_exceptions=True)]
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends
                 # its "stopped by the user" reply. A stalled provider socket can
@@ -1736,6 +1764,8 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
+                if f is None:
+                    raise ValueError("no screen frame")
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1746,7 +1776,7 @@ class Session:
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
-                t = self.tasks.get(args["id"])
+                t = self.tasks.get(_task_id(args["id"]))
                 if t is None:
                     # Ids are unique per brain, and each brain process starts
                     # in its own block, so this is an id from an earlier app
@@ -1763,6 +1793,8 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
+                if "key" in args:
+                    raise ValueError("run_task starts a new task")
                 # The caller names where frames go only within what the user
                 # configured (public #957): anything else is refused, never
                 # swapped for another backend.
@@ -1786,7 +1818,7 @@ class Session:
                 try:
                     return await self.job
                 except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling():
+                    if (caller := asyncio.current_task()) is not None and caller.cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:

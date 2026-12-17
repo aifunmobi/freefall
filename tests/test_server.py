@@ -17,7 +17,7 @@ from freefall.mcp import build
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
-from freefall.server.session import HEADER, Session
+from freefall.server.session import HEADER, Session, _point
 from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
 
@@ -479,6 +479,52 @@ def test_confirmation_approval_and_task_events(monkeypatch):
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
+
+
+def test_task_ids_are_exact_and_only_the_app_can_reactivate():
+    async def run():
+        async with client() as (ws, s):
+            task = s.tasks.add("keep me active")
+            for ident in (float(task.id) + 0.5, True, str(task.id) + "_0", 2**64):
+                await send(ws, "task.dismiss", task_id=ident)
+                await until(ws, "error", code="bad_event")
+                with pytest.raises(ValueError, match="invalid task id"):
+                    await s.call("task_status", id=ident)
+            with pytest.raises(ValueError, match="new task"):
+                await s.call("run_task", text="different text", key=task.id)
+            assert s.tasks.active().id == task.id
+            await send(ws, "task.finish", task_id=str(task.id))
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_missing_task_restores_mode_and_never_starts_a_job():
+    async def run():
+        async with client("background") as (_, s):
+            with pytest.raises(ValueError, match="unknown task"):
+                await s.start("missing", mode="dry-run", key=123)
+            assert s.mode == "background" and s.current is None and s.job is None
+
+    asyncio.run(run())
+
+
+def test_invalid_direct_batch_is_rejected_before_any_command():
+    async def run():
+        async with client() as (_, s):
+            for lines in ({"click 2 3": True}, ["click 2 3", 7], ["click 2 3", "press tab\\npress return"]):
+                with pytest.raises(ValueError, match="invalid command batch"):
+                    await s.call("act", lines=lines)
+            assert not s.serial
+
+    asyncio.run(run())
+
+
+def test_invalid_pointer_is_discarded_even_for_unrepresentable_integers():
+    for value in (None, False, "0", 10**500, float("inf"), float("nan")):
+        assert _point({"x": value, "y": 7}) is None
+        assert _point({"x": 7, "y": value}) is None
+    assert _point({"x": -200, "y": 3.5}) == {"x": -200.0, "y": 3.5}
 
 
 def test_malformed_media_does_not_end_session():

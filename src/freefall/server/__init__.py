@@ -185,7 +185,9 @@ class Hub:
     async def control(self, reader, writer, *, token=None):
         # Tracked so a brain shutdown can cancel it (cancel_control).
         task = asyncio.current_task()
-        self._control_tasks.add(task)
+        if task is not None:
+            self._control_tasks.add(task)
+        result: dict[str, object]
         try:
             try:
                 async with asyncio.timeout(5):
@@ -209,7 +211,8 @@ class Hub:
             await writer.drain()
         finally:
             # Also on cancellation, which propagates: nothing is answered then.
-            self._control_tasks.discard(task)
+            if task is not None:
+                self._control_tasks.discard(task)
             writer.close()
 
     async def cancel_control(self) -> None:
