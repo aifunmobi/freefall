@@ -218,6 +218,12 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
             }
         }
         for step in workflow.steps {
+            if workflow.keepPauses == true, !actions.isEmpty, let pause = step.recordedPause {
+                guard pause.isFinite, (1...600).contains(pause) else {
+                    throw WorkspaceProblem("A recorded pause is invalid. Turn off recorded pauses or adjust the delay.")
+                }
+                actions.append(.pause(pause))
+            }
             switch step.kind {
             case .checkpoint:
                 guard WorkspaceSafety.clean(step.message) else { throw WorkspaceProblem("Write an instruction for each manual step.") }

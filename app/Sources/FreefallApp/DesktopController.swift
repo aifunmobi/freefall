@@ -252,7 +252,7 @@ final class DesktopController: ObservableObject {
                       !InjectedInput.isOurs(cg), (try? self.validate(.workflows, scope: scope, id: id)) != nil,
                       Apps.pidAt(cg.location) == target.pid else { return }
                 if let button = WorkflowButton.inspect(at: cg.location, target: target) {
-                    self.recorder?.append(.init(kind: .button, button: button))
+                    self.recorder?.append(.init(kind: .button, button: button), at: ProcessInfo.processInfo.systemUptime)
                 } else {
                     self.recorder?.checkpoint("Complete the unrecognized interaction in \(self.buttonApp). No text or coordinates were saved.",
                                               at: ProcessInfo.processInfo.systemUptime)

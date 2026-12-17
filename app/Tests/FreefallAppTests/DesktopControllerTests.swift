@@ -255,6 +255,13 @@ extension DesktopControllerTests {
                 try #require(model.review != nil)
                 try shot(.workflows, "replay")
                 model.dismissReview()
+                var timed = flow
+                timed.steps[1].recordedPause = 3.2
+                timed.steps[2].recordedPause = 2
+                timed.steps[3].recordedPause = 1.8
+                timed.keepPauses = true
+                model.workflow = timed
+                try shot(.workflows, "workflow-timed", width: 816, height: 540)
                 model.workflow = nil
                 try shot(.workflows, "workflow-empty", width: 816, height: 540)
                 model.workflow = model.contents.workflows.first

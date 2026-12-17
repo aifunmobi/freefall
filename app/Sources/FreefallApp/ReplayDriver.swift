@@ -123,8 +123,14 @@ final class ReplayDriver {
         try Task.checkCancellation()
         try validate()
         try preflight(plan)
+        var previousWait = false
         for (index, action) in plan.actions.enumerated() {
-            if index > 0 && delay > 0 { try await Task.sleep(nanoseconds: delay) }
+            // Explicit waits already provide a gap between actions.
+            if case .pause = action { previousWait = true }
+            else {
+                if index > 0 && delay > 0 && !previousWait { try await Task.sleep(nanoseconds: delay) }
+                previousWait = false
+            }
             try Task.checkCancellation()
             try validate()
             guard geometry() == plan.displays else { throw WorkspaceProblem("The screen layout changed during the run.") }

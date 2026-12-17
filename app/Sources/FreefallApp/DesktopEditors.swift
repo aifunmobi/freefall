@@ -82,6 +82,11 @@ struct WorkflowEditor: View {
             HStack {
                 Text("\(workflow.steps.count) steps").font(T.headline)
                 Spacer()
+                if workflow.hasPauses {
+                    Toggle("Keep recorded pauses", isOn: Binding(get: { workflow.keepPauses == true }, set: { workflow.keepPauses = $0 }))
+                        .font(T.callout)
+                        .help("Add the observed gaps of 1 second or more to the review. Each pause is capped at 10 minutes.")
+                }
                 Menu {
                     Button("Open Terminal") {
                         guard let screen = workflow.displays.first else { return }
@@ -126,6 +131,11 @@ struct WorkflowEditor: View {
                                         Text(summary(step)).font(T.callout).lineLimit(1).truncationMode(.middle).foregroundStyle(P.ink2)
                                     }
                                     Spacer(minLength: 4)
+                                    if index > 0, workflow.keepPauses == true, let gap = step.recordedPause {
+                                        Label("\(gap.formatted()) s", systemImage: "clock")
+                                            .font(T.callout).foregroundStyle(P.ink2)
+                                            .accessibilityLabel("Wait \(gap.formatted()) seconds first")
+                                    }
                                     Image(systemName: focused == step.id ? "chevron.up" : "chevron.down")
                                         .font(T.caption).foregroundStyle(P.ink2)
                                 }.contentShape(Rectangle())
@@ -148,6 +158,15 @@ struct WorkflowEditor: View {
                         }
                         if focused == step.id {
                             Divider()
+                            if index > 0, workflow.keepPauses == true, let interval = Binding($step.recordedPause) {
+                                HStack {
+                                    Text("Wait before step").font(T.callout)
+                                    TextField("Seconds", value: interval, format: .number)
+                                        .frame(width: 80).textFieldStyle(.roundedBorder)
+                                    Text("seconds").font(T.callout)
+                                    Button("Remove pause") { step.recordedPause = nil }
+                                }
+                            }
                             if let binding = Binding($step.window) {
                                 WindowEditor(window: binding, displays: workflow.displays, operation: step.kind)
                             } else if step.kind == .checkpoint {

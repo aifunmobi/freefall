@@ -36,6 +36,7 @@ struct DesktopLibrary {
                       valid(flow.name, flow.displays) && (1...WorkflowRecording.limit).contains(flow.steps.count)
                           && unique(flow.steps) && flow.steps.allSatisfy { step in
                               (step.window.map(window) ?? true) && step.seconds.isFinite && (0...600).contains(step.seconds)
+                                  && (step.recordedPause.map { $0.isFinite && (1...600).contains($0) } ?? true)
                           }
                   }) else { throw error }
             return self

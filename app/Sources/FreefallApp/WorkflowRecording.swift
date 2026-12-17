@@ -46,6 +46,8 @@ struct WorkflowStep: Equatable, Identifiable, Codable, Sendable {
     var button: WorkflowButton?
     var message = ""
     var seconds = 1.0
+    /// Time between observed changes, never the time of day or raw input.
+    var recordedPause: Double?
 
     var title: String {
         switch kind {
@@ -66,6 +68,9 @@ struct RecordedWorkflow: Identifiable, Equatable, Codable, Sendable {
     var modified = Date()
     var displays: [WorkspaceDisplay]
     var steps: [WorkflowStep]
+    var keepPauses: Bool?
+
+    var hasPauses: Bool { steps.dropFirst().contains { $0.recordedPause != nil } }
 
     /// An editable example. It is never the result of capturing the screen.
     static func example(display: WorkspaceDisplay, folder: String) -> Self {
@@ -127,6 +132,7 @@ struct WorkflowRecording {
     private var missing: Set<String> = []
     private var lastMotionTime = -Double.infinity
     private var lastManualTime = -Double.infinity
+    private var lastStepTime: Double?
     var full: Bool { workflow.steps.count >= Self.limit }
 
     init(name: String, baseline: ObservedDesktop) {
@@ -138,13 +144,21 @@ struct WorkflowRecording {
         }
     }
 
-    mutating func append(_ step: WorkflowStep) {
-        if !full { workflow.steps.append(step) }
+    mutating func append(_ step: WorkflowStep, at time: Double) {
+        guard !full else { return }
+        var observed = step
+        // Ignore sub-second polling jitter and time before the first change.
+        // Steps detected in the same poll do not manufacture extra waits.
+        if let previous = lastStepTime, time.isFinite, time - previous >= 1 {
+            observed.recordedPause = min(600, ((time - previous) * 10).rounded() / 10)
+        }
+        if time.isFinite { lastStepTime = time }
+        workflow.steps.append(observed)
     }
 
     mutating func checkpoint(_ text: String, at time: Double) {
         if workflow.steps.last?.message == text && time - lastManualTime < 1.5 { return }
-        append(.init(kind: .checkpoint, message: text))
+        append(.init(kind: .checkpoint, message: text), at: time)
         lastManualTime = time
     }
 
@@ -161,7 +175,7 @@ struct WorkflowRecording {
                 ref.page = ""
                 ref.tabs = []
                 ref.layouts = [:]
-                append(.init(kind: .focus, window: ref))
+                append(.init(kind: .focus, window: ref), at: time)
             }
             front = key
         }
@@ -189,7 +203,7 @@ struct WorkflowRecording {
             if let id = bindings[key] { current.id = id }
             guard var before = previous[key], before.bundle == current.bundle else {
                 bindings[key] = current.id
-                append(.init(kind: .open, window: current))
+                append(.init(kind: .open, window: current), at: time)
                 previous[key] = current
                 continue
             }
@@ -215,7 +229,7 @@ struct WorkflowRecording {
             guard moved || changed else { previous[key] = current; continue }
             if bindings[key] == nil {
                 bindings[key] = current.id
-                append(.init(kind: .open, window: before))
+                append(.init(kind: .open, window: before), at: time)
             }
             if changed { contentChanged(from: before, to: current, at: time) }
             if moved {
@@ -224,11 +238,14 @@ struct WorkflowRecording {
                 placement.page = ""
                 placement.tabs = []
                 placement.layouts = [:]
-                let step = WorkflowStep(kind: .place, window: placement)
+                var step = WorkflowStep(kind: .place, window: placement)
                 if let last = workflow.steps.last, last.kind == .place, last.window?.id == current.id,
                    time - lastMotionTime < 1.2 {
+                    step.id = last.id
+                    step.recordedPause = last.recordedPause
                     workflow.steps[workflow.steps.count - 1] = step
-                } else { append(step) }
+                    lastStepTime = time
+                } else { append(step, at: time) }
                 lastMotionTime = time
             }
             previous[key] = current
@@ -246,7 +263,7 @@ struct WorkflowRecording {
                 action.activeTab = tab
                 let old = before.panes.filter { $0.tab == tab }
                 if old.isEmpty {
-                    append(.init(kind: .appendTab, window: action))
+                    append(.init(kind: .appendTab, window: action), at: time)
                 } else if old.count == action.panes.count && before.layouts[tab] == after.layouts[tab]
                             && zip(old, action.panes).allSatisfy({ $0.directory == $1.directory && $0.tool == $1.tool
                                 && $0.region == $1.region && $0.active == $1.active }) {
@@ -255,7 +272,7 @@ struct WorkflowRecording {
                     // Never type into a running tmux pane. Construct the final
                     // visible pane tree in one reviewed, isolated launch.
                 } else if old.count == 1, old[0].tool == .shell, before.layouts[tab] == nil {
-                    append(.init(kind: .start, window: action))
+                    append(.init(kind: .start, window: action), at: time)
                 } else if old.count == 1, old[0].tool == .unknown, action.panes.count == 1, action.panes[0].tool != .unknown,
                           replaceUnknown(in: action) {
                     // A program which started before its identity was known.
@@ -271,13 +288,13 @@ struct WorkflowRecording {
                 var reference = after
                 reference.panes = []
                 reference.layouts = [:]
-                append(.init(kind: .chooseTab, window: reference))
+                append(.init(kind: .chooseTab, window: reference), at: time)
             }
-        case .finder: append(.init(kind: .folder, window: after))
+        case .finder: append(.init(kind: .folder, window: after), at: time)
         case .document: checkpoint("The document in \(after.app) changed. Check the saved file before continuing.", at: time)
         case .safari, .chrome:
             if after.tabs.starts(with: before.tabs) {
-                append(.init(kind: .pages, window: after))
+                append(.init(kind: .pages, window: after), at: time)
             } else {
                 checkpoint("The browser changed an existing page. Navigate in the copy and continue.", at: time)
             }

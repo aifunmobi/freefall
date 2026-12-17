@@ -170,3 +170,37 @@ extension WorkflowRecordingTests {
         #expect(recorder.workflow.steps.last?.kind == .checkpoint)
     }
 }
+
+extension WorkflowRecordingTests {
+    @Test func recordedWaitsAreOptionalBoundedEditableAndShownBeforeApproval() throws {
+        var recorder = WorkflowRecording(name: "Timing", baseline: observation([]))
+        var initial = Self.terminal(.shell)
+        recorder.observe(observation([("first", initial)]), at: 100)
+        initial.region.origin.x = 0.1
+        recorder.observe(observation([("first", initial)]), at: 102.36)
+        initial.region.origin.x = 0.3
+        recorder.observe(observation([("first", initial)]), at: 102.99)
+        initial.panes[0].tool = .codex
+        recorder.observe(observation([("first", initial)]), at: 103.41)
+        recorder.observe(observation([("first", initial), ("second", Self.terminal(.shell))]), at: 901)
+        var workflow = recorder.workflow
+        #expect(workflow.hasPauses && workflow.keepPauses != true)
+        #expect(workflow.steps.map(\.recordedPause) == [nil, 2.4, nil, 600])
+        let normal = try DesktopReplay.prepare(workflow, on: [Self.screen])
+        #expect(normal.actions.count == 4)
+        workflow.keepPauses = true
+        let decoded = try JSONDecoder().decode(RecordedWorkflow.self, from: JSONEncoder().encode(workflow))
+        #expect(decoded == workflow)
+        let timed = try DesktopReplay.prepare(decoded, on: [Self.screen])
+        #expect(timed.actions.count == 6)
+        #expect(timed.actions[1] == .pause(2.4))
+        #expect(timed.actions[4] == .pause(600))
+        workflow.steps[1].recordedPause = 5
+        workflow.steps[3].recordedPause = nil
+        let edited = try DesktopReplay.prepare(workflow, on: [Self.screen])
+        #expect(edited.actions.count == 5 && edited.actions[1] == .pause(5))
+        workflow.steps[1].recordedPause = 601
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(workflow, on: [Self.screen]) }
+        #expect(throws: WorkspaceProblem.self) { try DesktopLibrary.Contents(workflows: [workflow]).validated() }
+    }
+}
