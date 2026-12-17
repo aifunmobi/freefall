@@ -7,93 +7,95 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/aifunmobi/freefall/actions/workflows/ci.yml"><img src="https://github.com/aifunmobi/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+<p align="center"><b>Ask by voice or text. Choose what Freefall can use and for how long.</b></p>
 
 <p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-bar-idle-dark.png">
+    <img src="assets/freefall-bar-idle-light.png" alt="Freefall command bar with microphone, session permissions and sharing status" width="406">
+  </picture>
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+This independent fork of [Freefall](https://github.com/walidboulanouar/freefall) adds a compact Mac command bar, per-session permissions, workspace snapshots, workflow recording, Live microphone mute and three action speeds. It uses Freefall's own clients and model integrations. It is unaffiliated with OpenAI.
+
+See the [full feature inventory and remaining work](FEATURES.md) and the [review, regression tests and ten proposed improvements](REVIEW.md). The Mac UI changes are in this fork's source builds. The original project's [downloads](https://github.com/walidboulanouar/freefall/releases) and installer deliver upstream Freefall. Installing an upstream update replaces the fork.
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
-
-<p>
-  <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
-</p>
-
-<p align="center">
-  <sub>Special thanks to</sub><br>
-  <a href="https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-top">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/looot-banner-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/looot-banner-light.png">
-      <img src="assets/sponsors/looot-banner-light.png" width="640" alt="looot: Give your agent a wallet. 4,500+ APIs to spend it on. Start with $2 free.">
-    </picture>
-  </a><br>
-  <a href="https://github.com/loootai/looot">Star looot on GitHub</a>
-</p>
-
-One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
+On an Apple silicon Mac with macOS 14 or later, install the Command Line Tools, plus Python 3.11 or later or [uv](https://docs.astral.sh/uv/). Build from this repository.
 
 ```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
-```
-
-Homebrew is not published yet. Use the one-line installer or the DMG above.
-
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
-
-```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
-make app                      # Python brain in .venv + Freefall.app, one command
+git clone https://github.com/aifunmobi/freefall.git
+cd freefall
+make venv
+FREEFALL_SIGNING=adhoc app/scripts/bundle.sh
 open app/build/Freefall.app
 ```
 
-**First open of the DMG.** Freefall is not signed with an Apple Developer ID yet, so macOS blocks the first open:
+Keep this build in the checkout so it can use the adjacent `.venv`. For a self-contained build with the Python runtime inside the app, run `make dmg dmg-check`. Find `Freefall.dmg` and `SHA256SUMS` in `dist/`. A local ad hoc build has no Apple notarization. Rebuilding may require granting macOS permissions again.
 
-1. Drag Freefall to Applications and open it once. macOS says it cannot check it.
-2. Open System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 you can instead right-click the app and choose **Open**).
+**Try it privately.** Pick **See it work first** on the first page. This runs a scripted example with a gray frame, no key and no desktop input. A later **Dry-run** on your own screen can use real screen data. Check the provider disclosure before accepting.
 
-Once is enough. The one-line installer skips this step: it checks the download against the release's `SHA256SUMS` first and only then clears the quarantine flag on Freefall.app.
+## Session permissions
 
-The app starts its own brain. Before you pick anything, **See it work first** on the first page runs "scroll down" as a dry run: no model, no key, no permission; nothing is captured and nothing leaves your Mac. Onboarding then asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
+Open the lock on the command bar or **Settings → Privacy → Session permissions**. Set Screen sharing, Accessibility, Microphone, Computer control, Input Monitoring, Task memory, Workspace snapshots and Workflow recording independently.
 
-### Install with an AI agent
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-permissions-dark.png">
+    <img src="assets/freefall-permissions-light.png" alt="Example permissions with Screen sharing for the day, Microphone for one session and Computer control off" width="682">
+  </picture>
+</p>
 
-You can ask an AI coding agent to install Freefall. The agent can download and build it; only you can grant macOS permissions, and they must go to **Freefall**, not to the agent's terminal or editor. A permission granted to Terminal, iTerm, Ghostty, Cursor or VS Code does nothing for Freefall.app.
+| Choice | When access ends |
+|---|---|
+| Off | Blocked until you change it. |
+| Session | Ends on disconnect, client replacement, **End session** or quit. Applies to the next connection if selected before connecting. |
+| Day | Ends at the next local midnight calculated when selected. Survives quitting and reopening before then. |
+| Always | Stays available until you change it. macOS grants, provider consent, mode and other safety checks still apply. |
 
-Steps for the agent:
+The six original capabilities start at **Always** to preserve existing behavior. **Workspace snapshots** and **Workflow recording** start **Off**. Changes take effect on **Apply**. Applying during a session stops the task and voice, then reconnects if the new selection allows sharing. Expiry of any Day grant closes the connection and clears its Session grants. Review access before reconnecting.
 
-```bash
-curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh      # checks the SHA-256, installs Freefall.app, opens it
-# or, from source:
-git clone https://github.com/walidboulanouar/freefall && cd freefall && make app && open app/build/Freefall.app
-```
+- Keep Screen sharing and Accessibility together for real sessions. Freefall uses Accessibility to help hide password fields. Turning either off blocks real sharing.
+- Switch off Computer control or Input Monitoring for Guide and Dry-run only. With Input Monitoring off, use **Stop** in the menu bar instead of double Escape.
+- Turning off Microphone leaves text available. Task memory controls saving and sharing remembered tasks and preferences when memory is enabled. Local History, logs and app notes have separate controls.
+- These limits apply to the Mac app, including its local tools. They do not change macOS grants or govern separately started CLI or preview clients.
 
-Steps for you, in the Freefall window that opens:
+**Open the bar** with ⇧⌘Space. Drag the orange drop to the top left, center or right. **×** hides the bar and keeps the session open. **Stop** cancels work and voice input. **End session** closes sharing. In Live, **⌘D** mutes or unmutes the microphone while the screen stays connected. Outside Live, it starts or submits a recording. The global hold-to-talk shortcut defaults to ⌃Space. Change shortcuts in **Settings → Shortcuts**.
 
-1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
-2. Read what is sent and to whom, and accept.
-3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
-4. Hold the talk shortcut (⌃Space by default) and speak, or click the menu bar icon and type.
+Under **Settings → General**, select **Deliberate**, **Balanced** or **Fast** to control the pace of actions. The setting leaves model speed and confirmation rules unchanged.
 
-Then the agent checks what Freefall.app itself is missing:
+## Capture a workspace or record a workflow
 
-```bash
-cat ~/Library/Application\ Support/Freefall/readiness.json   # an empty problems list when ready
-make doctor                                                  # source checkout only
-```
+Open either tool in the **Session** menu, the command bar’s **…** menu, or the full menu-bar controls. Enable its own row under **Session permissions**. Both need Screen sharing and Accessibility. Recording needs Input Monitoring. Running a plan also needs Computer control, Input Monitoring and an acting mode. macOS may request Automation access for individual apps.
 
-The app writes `readiness.json` when it opens and on every request (permissions, whether the model key is saved, the talk shortcut; never a key or your text). In `make doctor`, the section **Freefall.app's own permissions** is the one that counts; the permissions at the top belong to the terminal and matter only for `freefall run` there. If a request does nothing, the answer card names the missing permission and where to turn it on.
+| Goal | How to do it |
+|---|---|
+| Duplicate the current screen setup | Open **Workspaces → Capture workspace**. Review detected tools, working folders and the layout. Select windows, then choose **Review & duplicate…** |
+| Show Freefall the sequence | Open **Workflows → Record workflow**. Wait for the recording indicator, perform the steps, and choose **Finish recording**. Edit the sequence, optionally enable **Keep recorded pauses**, and choose **Review & replay…** |
+| Start from three tiled terminals | In **Workflows**, choose **Three-terminal example**. Set folders for Codex, Claude Code and Gemini CLI. The example opens the three terminals before placing them in thirds. |
 
-**Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-workspace-dark.png">
+    <img src="assets/freefall-workspace-light.png" alt="A workspace preview of three Terminal windows including two panes on the left" width="820">
+  </picture>
+</p>
+
+Freefall asks once per run. Each review lists the actual commands, folders, positions, waits and any manual steps. Stop leaves completed steps in place. Opening a local library pauses model sharing until both library windows close. Save writes to **~/.freefall/desktop.json** on this Mac. Keep secrets out of the arguments.
+
+The tools recognize supported Terminal tabs and tmux panes, Finder folders, and selected browser and document windows. Reopening starts a fresh process. Unsaved changes, existing agent chats, raw keystrokes and terminal scrollback stay outside the recording. See [what the recorder observes and what needs review](FEATURES.md#what-freefall-can-reconstruct).
+
+## Install with an AI agent
+
+Ask the agent to build this checkout with the commands above. You choose the provider, review its disclosure and grant permissions to **Freefall** in macOS. Open **Session permissions** to limit them further. For a local diagnosis after opening the app, run `make doctor` and check the section for Freefall.app. The terminal's own permissions affect CLI use.
+
+**Linux x86_64 preview.** The upstream installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
 
 To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
 
@@ -160,7 +162,7 @@ flowchart LR
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall bench` measures capture and provider latency.
 - **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
-- **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
+- **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. With Input Monitoring, double Escape cancels work. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
 
 ## Command line
 
@@ -233,7 +235,7 @@ freefall notes remove Mail                                             # or: fre
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
-- **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
+- **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and double Escape when Input Monitoring is available. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
@@ -255,15 +257,15 @@ Live mode is a preview. Results with real models are still being measured, and t
 Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
-make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
+make app                             # .venv and a stable local signing identity
 make app-debug                       # same with a faster debug build
 ```
 
 Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
 
-When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
+With **Start the brain automatically** enabled, Freefall starts its own local brain and checks its identity before opening a connection. The source build prefers the matching checkout's `.venv`. The disk image contains its own runtime. Changing a key or model restarts the managed brain. Its log is `~/Library/Logs/Freefall/brain.log`.
 
-To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
+To run a separate local brain, turn off **Start the brain automatically** in Settings, start it with its own provider credentials and check the configured address. The default is `ws://127.0.0.1:8765/v1/session`. Keys saved in the app stay in your Keychain and are passed only to the managed brain for provider use. Review the recipients before enabling sharing.
 
 ```bash
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
@@ -287,8 +289,9 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
-| Input Monitoring | only if macOS refuses the listen-only input tap without it |
+| Microphone | push to talk and unmuted Live voice |
+| Input Monitoring | takeover detection, emergency stop, workflow recording and workspace replay |
+| Automation | the specific apps used for workspace inspection and approved replay |
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
 
@@ -307,7 +310,7 @@ If screen capture cannot start, the overlay says why. Check Screen Recording for
 
 In Drive and Dry-run, moving the mouse or typing can interrupt a request while the model is still planning. Use the confirmation prompt normally when Freefall asks for approval.
 
-In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
+With Input Monitoring available, pressing **Esc twice** within one second cancels work. The menu-bar **Stop** button is also available. Actions that need your confirmation show a countdown with Cancel and Now.
 
 <p align="center">
   <img src="assets/freefall-app-confirm-light.png" alt="A confirmation pill over a Directory window: Press Search in 30 seconds, with Cancel and Now buttons, while the paused Freefall companion waits on the Search button." width="600">
@@ -436,18 +439,15 @@ Measured from the end of speech to feedback, the first action and the first answ
 
 ## Freefall compared
 
-<p align="center">
-  <img src="assets/freefall-feature-compare.png" alt="Freefall compared with the two products in the table below on open source, models, platforms and price. Freefall: MIT, any model, macOS, free apart from your model usage.">
-</p>
+The fork borrows interaction patterns from [OpenAI’s Skydive guide](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac). The [review](REVIEW.md#comparison-with-skydive) separates live observations from documented behavior.
 
-| | Freefall | OpenAI Skydive | HeyClicky |
-|---|---|---|---|
-| Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
-| Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS; Windows and Linux in preview | macOS | macOS and Windows |
-| Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
-
-Details for other products as of December 2026.
+| Interaction | Freefall for Mac | Skydive for Mac |
+|---|---|---|
+| Show or hide | ⇧⌘Space by default. ⌃Space is reserved for push to talk when available. | ⌃Space by default. |
+| Position | Drag the orange mark to the top left, center or right. | Drag the composer between the top center and corners. |
+| Voice | With the bar active, ⌘D mutes or resumes Live, or starts or submits a voice request outside Live. | ⌘D switches between voice and typing when active. |
+| Pace | Deliberate, Balanced and Fast adjust spacing between actions. | The same three settings affect clicks and typing independently of model speed. |
+| Correct an active request | Stop and send the revised draft. Freefall keeps the draft while busy. | [Steer while it works](https://openai.com/index/meet-skydive/). |
 
 ## Command grammar
 
@@ -496,13 +496,13 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
+| Voice | While recording a request or when Live is on and unmuted | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
-| Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| Live model (Google by default, or OpenAI) | Screen and unmuted voice | While Live is on, including screen updates when muted |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
@@ -514,7 +514,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first, and so do quitting an app and closing a window or tab. Settings > Safety turns these confirmations off; quitting an app and closing a window or tab still ask.
-- **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
+- **Stop releases held keys.** With Input Monitoring, press Escape twice within one second. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
@@ -537,9 +537,9 @@ ollama = "http://127.0.0.1:12345/v1"
 
 Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while recording a request or using unmuted Live, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
-**Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
+**Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Use Stop in the menu bar or press Escape twice within one second when Input Monitoring is available. Use End session to stop sharing.
 
 **What does `network (cache write failed)` mean in `freefall models`?** The list is fresh, but Freefall could not save it for offline use. Check that the `catalog` folder under your configured `data_dir` is writable, then retry with `--refresh`.
 
@@ -553,20 +553,29 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 ## Roadmap
 
-- Signed and notarized app downloads, so you do not need to build the app yourself.
-- MCP server: more tools and remote brains.
-- More providers and decision backends.
-- Published latency benchmarks across models.
+See the [ten prioritized improvements and acceptance checks](REVIEW.md#ten-improvements-i-would-implement-next), starting with corrections during a running task, a target preview while speaking and one-step handoff from Guide.
 
 ## Contributing
 
 Pull requests are welcome. Tests run offline with no network and no real input. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the rules that keep this safe to run on people's machines.
 
-**How we review contributions.** Every change is reviewed by the maintainer before it lands. Since 15 December 2026, outside pull requests are not merged as they are: we port the change into our own tree with its tests, name the pull request in the commit and add its author as a co-author. Nothing lands unless `make ci` passes (every test offline, secret scan, dependency audit, workflow policy). The safety gate still asks before sends, deletes, purchases, payments and credentials, and no answer means no. Details in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-review-contributions).
+For this fork, include a regression test for each fix and run `make ci` before submitting. The [upstream contribution guide](https://github.com/walidboulanouar/freefall/blob/main/CONTRIBUTING.md) applies to submissions to the original repository.
 
 ```bash
 make test                     # Python tests, then Swift tests (CI runs the same on macOS)
 ```
+
+<p align="center">
+  <sub>Upstream project sponsor</sub><br>
+  <a href="https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/looot-banner-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/looot-banner-light.png">
+      <img src="assets/sponsors/looot-banner-light.png" width="640" alt="looot: Give your agent a wallet. 4,500+ APIs to spend it on. Start with $2 free.">
+    </picture>
+  </a><br>
+  <a href="https://github.com/loootai/looot">Star looot on GitHub</a>
+</p>
 
 ## License
 
