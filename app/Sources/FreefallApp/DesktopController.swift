@@ -31,7 +31,12 @@ final class DesktopController: ObservableObject {
     @Published private(set) var contents = DesktopLibrary.Contents()
     @Published var workspace: WorkspaceSnapshot?
     @Published var workflow: RecordedWorkflow?
-    @Published var includeWeb = false
+    struct Options: Equatable {
+        var includeWeb = false
+        var includeDocuments = false
+    }
+    @Published var workspaceOptions = Options()
+    @Published var workflowOptions = Options()
     @Published var buttonApp = ""
     @Published var info = ""
     @Published var issue = ""
@@ -53,6 +58,7 @@ final class DesktopController: ObservableObject {
     private var reviewedScope: WorkspaceScope?
     var makeDriver: @MainActor () -> ReplayDriver = { ReplayDriver() }
     var screens = WorkspaceDisplay.current
+    var checks = DesktopReplay.Checks()
     var checkInput = { CGPreflightListenEventAccess() }
     var installTap: (UserInputTap) -> Bool = { $0.start() }
     typealias Observe = (WorkspaceScope, Bool, @escaping @MainActor () throws -> Void) async throws -> ObservedDesktop
@@ -82,10 +88,8 @@ final class DesktopController: ObservableObject {
         if review?.tool == tool { dismissReview() }
         // Drafts stay in memory across window closes. Observation options
         // with a wider scope always require an explicit choice next time.
-        if state?.desktopOpen == false {
-            includeWeb = false
-            buttonApp = ""
-        }
+        if tool == .workspaces { workspaceOptions = Options() }
+        else { workflowOptions = Options(); buttonApp = "" }
     }
 
     func saved(_ tool: DesktopTool) -> Bool {
@@ -136,6 +140,13 @@ final class DesktopController: ObservableObject {
         info = "Editable example. Change the folders, tools or positions before replaying."
     }
 
+    func systemSettingsLink(_ tool: DesktopTool) -> String? {
+        guard let state, state.sessionAccess.allows(tool.capability), state.accessProblem() == nil else { return nil }
+        if !state.currentPermissions().accessibility { return "Privacy_Accessibility" }
+        if tool == .workflows, state.sessionAccess.allows(.inputMonitoring), !checkInput() { return "Privacy_ListenEvent" }
+        return nil
+    }
+
     func blocker(_ tool: DesktopTool, acting: Bool = false) -> String? {
         guard let state, state.desktopWindows.contains(tool), !state.firstLook, state.status != .connecting else {
             return "Wait for the session to finish starting."
@@ -175,7 +186,8 @@ final class DesktopController: ObservableObject {
         if let button, !WorkflowButton.allowedApp(button.bundle) || (bound != nil && button != bound) {
             throw WorkspaceProblem("Choose an eligible button app within the current sharing scope.")
         }
-        return .init(target: bound, includeWeb: includeWeb, clickTarget: button)
+        let options = tool == .workspaces ? workspaceOptions : workflowOptions
+        return .init(target: bound, includeWeb: options.includeWeb, includeDocuments: options.includeDocuments, clickTarget: button)
     }
 
     private func validate(_ tool: DesktopTool, scope: WorkspaceScope, id: UUID, plan: DesktopReplay? = nil) throws {
@@ -183,6 +195,12 @@ final class DesktopController: ObservableObject {
         if let message = blocker(tool, acting: plan != nil) { throw WorkspaceProblem(message) }
         guard scope == (try self.scope(for: tool, recording: tool == .workflows && plan == nil)) else {
             throw WorkspaceProblem("The selected app or capture options changed. Review the scope again.")
+        }
+        if let plan, !plan.missing.isEmpty {
+            throw WorkspaceProblem("Couldn’t locate \(plan.missing.joined(separator: ", ")). Choose Other program and enter its full path.")
+        }
+        if scope.target != nil, plan?.actions.contains(where: { $0.bundle.map(DesktopInspection.supported.contains) == true }) == true {
+            throw WorkspaceProblem("Opening documents needs a separate app instance. Deselect documents in Private mode.")
         }
         if let target = scope.target, let plan, plan.actions.compactMap(\.bundle).contains(where: { $0 != target.bundle }) {
             throw WorkspaceProblem("Private mode limits this run to the selected app. Remove other apps or change the sharing scope.")
@@ -202,6 +220,7 @@ final class DesktopController: ObservableObject {
         continueStep = nil
         manual = nil
         activity = nil
+        SecureFieldMask.restoreManualAccessibility()
     }
 
     func cancel() {
@@ -334,8 +353,8 @@ final class DesktopController: ObservableObject {
         dismissReview()
         do {
             let plan: DesktopReplay
-            if tool == .workspaces, let workspace { plan = try .prepare(workspace, on: screens()) }
-            else if tool == .workflows, let workflow { plan = try .prepare(workflow, on: screens()) }
+            if tool == .workspaces, let workspace { plan = try .prepare(workspace, on: screens(), checks: checks) }
+            else if tool == .workflows, let workflow { plan = try .prepare(workflow, on: screens(), checks: checks) }
             else { return }
             reviewedScope = try scope(for: tool)
             review = plan

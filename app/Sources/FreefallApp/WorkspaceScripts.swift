@@ -66,7 +66,12 @@ enum WorkspaceScripts {
         var excluded = 0
     }
 
-    static func windowsSource(bundle: String) throws -> String {
+    static func windowsSource(bundle: String, visible: [WorkspaceSource] = []) throws -> String {
+        // Only ask for contents after a candidate has matched a visible
+        // WindowServer id or rectangle. Minimized windows and other Spaces
+        // are outside the observation, even for the same app.
+        let ids = visible.map { String($0.id) }.joined(separator: ", ")
+        let rects = try visible.map { try bounds($0.frame) }.joined(separator: ", ")
         let contents: String
         switch bundle {
         case terminal:
@@ -95,19 +100,23 @@ enum WorkspaceScripts {
         set collectedWindows to {}
         repeat with w in windows
           try
-            set entries to {}
-            set selectedIndex to 1
-            \(contents)
-            if (count of entries) > 0 then set end of collectedWindows to {(id of w) as text, (bounds of w as list), entries, selectedIndex}
+            set windowNumber to id of w
+            set windowEdges to (bounds of w as list)
+            if windowNumber is in {\(ids)} or windowEdges is in {\(rects)} then
+              set entries to {}
+              set selectedIndex to 1
+              \(contents)
+              if (count of entries) > 0 then set end of collectedWindows to {windowNumber as text, windowEdges, entries, selectedIndex}
+            end if
           end try
         end repeat
         return collectedWindows
         """)
     }
 
-    static func metadata(_ bundle: String) throws -> [Window] {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty else { return [] }
-        return decode(try run(windowsSource(bundle: bundle)), bundle: bundle)
+    static func metadata(_ bundle: String, visible: [WorkspaceSource]) throws -> [Window] {
+        guard !visible.isEmpty, !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty else { return [] }
+        return decode(try run(windowsSource(bundle: bundle, visible: visible)), bundle: bundle)
     }
 
     static func decode(_ list: NSAppleEventDescriptor, bundle: String) -> [Window] {
@@ -156,6 +165,7 @@ enum WorkspaceScripts {
         repeat with w in windows
           if (id of w is not in oldIDs) and (tty of selected tab of w is createdTTY) then
             set bounds of w to \(try bounds(rect))
+            activate
             return {(id of w) as text, createdTTY}
           end if
         end repeat
@@ -200,6 +210,21 @@ enum WorkspaceScripts {
         """)
     }
 
+    static func focus(bundle: String, window: Int, tty: String? = nil) throws -> String {
+        let check: String
+        if bundle == terminal {
+            guard let tty else { throw WorkspaceProblem("Missing Terminal window identity.") }
+            check = "if \(try literal(tty)) is not in (tty of every tab of w) then error number -1728"
+        } else { check = "" }
+        return try script(bundle, """
+        set w to window id \(window)
+        \(check)
+        set index of w to 1
+        activate
+        return (id of w) as text
+        """)
+    }
+
     static func move(bundle: String, window: Int, rect: CGRect, tty: String? = nil) throws -> String {
         let check: String
         if bundle == terminal {
@@ -219,6 +244,7 @@ enum WorkspaceScripts {
         set destinationFolder to POSIX file \(try literal(path)) as alias
         set w to make new Finder window to destinationFolder
         set bounds of w to \(try bounds(rect))
+        activate
         return (id of w) as text
         """)
     }
@@ -274,6 +300,7 @@ enum WorkspaceScripts {
         \(rest)
         \(choose)
         set bounds of w to \(try bounds(rect))
+        activate
         return (id of w) as text
         """)
     }

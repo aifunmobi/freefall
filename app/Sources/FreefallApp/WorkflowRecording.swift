@@ -6,12 +6,13 @@ import FreefallCore
 /// the runner can bind that UUID to a new window in the current run.
 struct WorkflowStep: Equatable, Identifiable, Codable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case open, place, start, appendTab, chooseTab, folder, pages, button, pause, checkpoint
+        case open, place, focus, start, appendTab, chooseTab, folder, pages, button, pause, checkpoint
 
         var title: String {
             switch self {
             case .open: return "Open window"
             case .place: return "Move and resize"
+            case .focus: return "Bring to front"
             case .start: return "Run in shell"
             case .appendTab: return "Open tab"
             case .chooseTab: return "Select tab"
@@ -27,6 +28,7 @@ struct WorkflowStep: Equatable, Identifiable, Codable, Sendable {
             switch self {
             case .open: return "macwindow.badge.plus"
             case .place: return "rectangle.arrowtriangle.2.inward"
+            case .focus: return "square.2.layers.3d.top.filled"
             case .start: return "terminal"
             case .appendTab: return "plus.rectangle.on.rectangle"
             case .chooseTab: return "rectangle.stack"
@@ -48,7 +50,7 @@ struct WorkflowStep: Equatable, Identifiable, Codable, Sendable {
     var title: String {
         switch kind {
         case .open, .start, .appendTab, .pages: return window?.label ?? kind.title
-        case .place: return window?.app ?? kind.title
+        case .place, .focus: return window?.app ?? kind.title
         case .chooseTab: return "Tab \((window?.activeTab ?? 0) + 1)"
         case .folder: return window?.page ?? kind.title
         case .button: return button.map { "\($0.app) · \($0.name)" } ?? kind.title
@@ -120,6 +122,7 @@ struct WorkflowRecording {
     private(set) var workflow: RecordedWorkflow
     private var previous: [String: WorkspaceWindow] = [:]
     private var bindings: [String: UUID] = [:]
+    private var front: String?
     private var knownUnsupported: Set<String> = []
     private var missing: Set<String> = []
     private var lastMotionTime = -Double.infinity
@@ -128,6 +131,7 @@ struct WorkflowRecording {
 
     init(name: String, baseline: ObservedDesktop) {
         workflow = .init(name: name, displays: baseline.displays, steps: [])
+        front = baseline.front
         for source in baseline.windows {
             if source.value.selected { previous[source.key] = source.value }
             else { knownUnsupported.insert(source.key) }
@@ -149,6 +153,18 @@ struct WorkflowRecording {
             workflow.displays.append(display)
         }
         let visible = Set(desktop.windows.map(\.key))
+        if let key = desktop.front {
+            if key != front, let id = bindings[key], var ref = previous[key],
+               ref.kind != .document, ref.kind != .unsupported {
+                ref.id = id
+                ref.panes = []
+                ref.page = ""
+                ref.tabs = []
+                ref.layouts = [:]
+                append(.init(kind: .focus, window: ref))
+            }
+            front = key
+        }
         // One transient miss (a Space animation or an app resize) is common.
         // Retire the binding after two, never record a close against a live app.
         for key in Set(previous.keys).subtracting(visible) {
@@ -186,9 +202,17 @@ struct WorkflowRecording {
                     current.panes[i].evidence = .vision
                 }
             }
+            // The final scan can identify an untouched window using OCR.
+            // Recognition alone isn't an observed action.
+            if bindings[key] == nil && before.panes.count == current.panes.count {
+                for i in before.panes.indices where before.panes[i].tool == .unknown && current.panes[i].evidence == .vision {
+                    before.panes[i].tool = current.panes[i].tool
+                    before.panes[i].evidence = .vision
+                }
+            }
             let moved = before.display != current.display || before.region != current.region
             let changed = !current.sameContents(as: before)
-            guard moved || changed else { continue }
+            guard moved || changed else { previous[key] = current; continue }
             if bindings[key] == nil {
                 bindings[key] = current.id
                 append(.init(kind: .open, window: before))
@@ -227,6 +251,9 @@ struct WorkflowRecording {
                             && zip(old, action.panes).allSatisfy({ $0.directory == $1.directory && $0.tool == $1.tool
                                 && $0.region == $1.region && $0.active == $1.active }) {
                     continue
+                } else if before.layouts[tab] != nil, after.layouts[tab] != nil, updateSplitSetup(action) {
+                    // Never type into a running tmux pane. Construct the final
+                    // visible pane tree in one reviewed, isolated launch.
                 } else if old.count == 1, old[0].tool == .shell, before.layouts[tab] == nil {
                     append(.init(kind: .start, window: action))
                 } else if old.count == 1, old[0].tool == .unknown, action.panes.count == 1, action.panes[0].tool != .unknown,
@@ -247,6 +274,7 @@ struct WorkflowRecording {
                 append(.init(kind: .chooseTab, window: reference))
             }
         case .finder: append(.init(kind: .folder, window: after))
+        case .document: checkpoint("The document in \(after.app) changed. Check the saved file before continuing.", at: time)
         case .safari, .chrome:
             if after.tabs.starts(with: before.tabs) {
                 append(.init(kind: .pages, window: after))
@@ -255,6 +283,28 @@ struct WorkflowRecording {
             }
         default: break
         }
+    }
+
+    private mutating func updateSplitSetup(_ action: WorkspaceWindow) -> Bool {
+        let tab = action.activeTab
+        for index in workflow.steps.indices.reversed() where workflow.steps[index].window?.id == action.id {
+            guard var w = workflow.steps[index].window, w.layouts[tab] != nil,
+                  [.open, .appendTab, .start].contains(workflow.steps[index].kind) else { continue }
+            // Do not silently erase a previously detected program that exited.
+            var tools = action.panes.map(\.tool)
+            for previous in w.panes where previous.tab == tab && ![.shell, .unknown].contains(previous.tool) {
+                guard let match = tools.firstIndex(of: previous.tool) else { return false }
+                tools.remove(at: match)
+            }
+            w.panes.removeAll { $0.tab == tab }
+            w.panes.append(contentsOf: action.panes)
+            w.panes.sort { $0.tab < $1.tab }
+            w.layouts[tab] = action.layouts[tab]
+            w.note = "Changes inside tmux are combined into one launch with the final pane layout."
+            workflow.steps[index].window = w
+            return true
+        }
+        return false
     }
 
     private mutating func replaceUnknown(in action: WorkspaceWindow) -> Bool {

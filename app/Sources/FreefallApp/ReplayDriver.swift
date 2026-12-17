@@ -1,5 +1,6 @@
 import AppKit
 import FreefallClient
+import FreefallCore
 
 /// Dispatches only to windows created and identified in this instance. The
 /// map is discarded on completion, cancellation or the first failed step.
@@ -14,6 +15,7 @@ final class ReplayDriver {
     typealias Script = (String) throws -> NSAppleEventDescriptor
     typealias Lookup = (String) -> pid_t?
     private var windows: [ReplayTarget: Window] = [:]
+    private var documents: [ReplayTarget: (NSRunningApplication, AXNode, String)] = [:]
     private var buttonOwners: [String: pid_t] = [:]
     private var used = false
     private let send: Script
@@ -21,6 +23,7 @@ final class ReplayDriver {
     private let installed: (String) -> Bool
     private let geometry: () -> [WorkspaceDisplay]
     private let checkFrame: Bool
+    private let executable: (String) -> Bool
     private let delay: UInt64
     private(set) var adjusted = Set<String>()
 
@@ -29,12 +32,14 @@ final class ReplayDriver {
         return apps.count == 1 ? apps[0].processIdentifier : nil
     }, installed: @escaping (String) -> Bool = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil },
          geometry: @escaping () -> [WorkspaceDisplay] = WorkspaceDisplay.current, checkFrame: Bool = true,
+         executable: @escaping (String) -> Bool = { FreefallCore.ChatGPTPlan.trustedExecutable($0) },
          delay: UInt64 = 330_000_000) {
         self.send = send
         self.pid = pid
         self.installed = installed
         self.geometry = geometry
         self.checkFrame = checkFrame
+        self.executable = executable
         self.delay = delay
     }
 
@@ -80,6 +85,9 @@ final class ReplayDriver {
 
     private func preflight(_ plan: DesktopReplay) throws {
         guard geometry() == plan.displays else { throw WorkspaceProblem("Displays changed. Review the new positions before running.") }
+        for program in plan.programs.sorted() where !executable(program) {
+            throw WorkspaceProblem("Couldn’t verify \(program). Check the program’s location and permissions before starting.")
+        }
         for bundle in Set(plan.actions.compactMap(\.bundle)) {
             guard installed(bundle) else { throw WorkspaceProblem("Install \(bundle) or remove that step before running.") }
         }
@@ -113,12 +121,14 @@ final class ReplayDriver {
             case .terminal(let target, let rect, let launch):
                 let reply = try send(WorkspaceScripts.openTerminal(command: launch.command, rect: rect))
                 try record(target, id: reply.atIndex(1)?.stringValue, tty: reply.atIndex(2)?.stringValue)
+                if let tty = windows[target]?.ttys.first { WorkspaceSockets.shared.remember(launch, tty: tty) }
                 try verify(target, rect)
             case .appendTab(let target, let index, let launch):
                 var w = try lookup(target)
                 guard let first = w.ttys.first, index == w.ttys.count else { throw windowMissing }
                 let response = try send(WorkspaceScripts.appendTab(window: w.id, tty: first, command: launch.command))
                 guard let tab = response.stringValue, validTTY(tab) else { throw windowMissing }
+                WorkspaceSockets.shared.remember(launch, tty: tab)
                 w.ttys.append(tab)
                 windows[target] = w
             case .selectTab(let target, let index):
@@ -130,7 +140,22 @@ final class ReplayDriver {
                 guard w.ttys.indices.contains(index) else { throw windowMissing }
                 let script = try WorkspaceScripts.launchInNewShell(window: w.id, tty: w.ttys[index], command: launch.command)
                 guard try send(script).booleanValue else { throw windowMissing }
+                WorkspaceSockets.shared.remember(launch, tty: w.ttys[index])
+            case .document(let target, let rect, let path):
+                let (app, node) = try await DesktopDocument.open(path, bundle: target.bundle, validate: validate)
+                try Task.checkCancellation()
+                try validate()
+                documents[target] = (app, node, path)
+                if try !DesktopDocument.arrange(node, app: app, path: path, frame: rect) { adjusted.insert(target.label) }
+            case .focus(let target):
+                let w = try lookup(target)
+                try expect(send(WorkspaceScripts.focus(bundle: target.bundle, window: w.id, tty: w.ttys.first)), w)
             case .place(let target, let rect):
+                if let (app, node, path) = documents[target] {
+                    if try DesktopDocument.arrange(node, app: app, path: path, frame: rect) { adjusted.remove(target.label) }
+                    else { adjusted.insert(target.label) }
+                    continue
+                }
                 let w = try lookup(target)
                 let script = try WorkspaceScripts.move(bundle: target.bundle, window: w.id, rect: rect, tty: w.ttys.first)
                 try expect(send(script), w)

@@ -71,6 +71,16 @@ private struct MiniatureWindow: View {
     let window: WorkspaceWindow
     let number: Int
     let highlighted: Bool
+    private func tint(_ tool: WorkspaceTool) -> Color {
+        switch tool {
+        case .claude: return P.canopy
+        case .codex: return P.landed
+        case .gemini: return P.sky
+        case .unknown: return P.hold
+        default: return .white
+        }
+    }
+
     private var active: [WorkspacePane] { window.panes.filter { $0.tab == window.activeTab } }
 
     var body: some View {
@@ -95,15 +105,33 @@ private struct MiniatureWindow: View {
                             let r = pane.region
                             let w = max(1, r.width * size.width - 1), h = max(1, r.height * size.height - 1)
                             ZStack {
-                                Rectangle().fill(pane.active ? P.canopy.opacity(0.13) : .white.opacity(0.06))
+                                Rectangle().fill(tint(pane.tool).opacity(pane.active ? 0.13 : 0.045))
                                 if h > 16 && w > 26 {
-                                    Text(pane.tool == .unknown ? "?" : pane.tool.title)
-                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                        .lineLimit(1).minimumScaleFactor(0.78).foregroundStyle(.white).padding(.horizontal, 3)
+                                    VStack(spacing: 5) {
+                                        if w > 54 && h > 48 {
+                                            Image(systemName: pane.tool == .shell ? "terminal" : "chevron.left.forwardslash.chevron.right")
+                                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(tint(pane.tool))
+                                        }
+                                        Text(pane.tool == .unknown ? "?" : pane.tool.title)
+                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                            .lineLimit(1).minimumScaleFactor(0.78).foregroundStyle(.white).padding(.horizontal, 3)
+                                    }
                                 }
                             }
                             .frame(width: w, height: h)
                             .position(x: size.width * r.midX, y: size.height * r.midY)
+                        }
+                    } else if let sections = window.sections, !sections.isEmpty {
+                        ForEach(sections.indices, id: \.self) { i in
+                            let section = sections[i]
+                            let r = section.region
+                            let w = max(1, r.width * size.width - 1), h = max(1, r.height * size.height - 1)
+                            ZStack {
+                                Rectangle().fill(P.sky.opacity(0.18))
+                                if h > 16 && w > 34 {
+                                    Text(section.kind.rawValue).font(.system(size: 9)).foregroundStyle(.white)
+                                }
+                            }.frame(width: w, height: h).position(x: r.midX * size.width, y: r.midY * size.height)
                         }
                     } else if size.width > 34 && size.height > 24 {
                         Image(systemName: window.kind == .finder ? "folder" : (window.kind == .unsupported ? "macwindow" : "globe"))

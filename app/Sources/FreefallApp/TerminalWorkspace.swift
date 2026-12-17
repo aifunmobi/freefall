@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import FreefallCore
 
 /// Local, bounded metadata reads. No process arguments, shell history,
 /// clipboard, environment dumps, terminal text buffers or network requests.
@@ -16,31 +17,84 @@ enum WorkspaceProcess {
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return Result(ok: false, output: "") }
-        let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        defer { timer.cancel() }
-        var data = Data()
-        while let chunk = try? pipe.fileHandleForReading.read(upToCount: 32768), !chunk.isEmpty {
-            data.append(chunk)
-            if data.count > 1_048_576 {
+        let deadline = ProcessInfo.processInfo.systemUptime + min(12, max(0.05, timeout))
+        let handle = pipe.fileHandleForReading
+        defer { try? handle.close() }
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 32768)
+        // A child or a descendant can leave the pipe open. Never wait for
+        // EOF unconditionally, and don't block the UI while stopping a scan.
+        var eof = false
+        while !eof || p.isRunning {
+            guard !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else {
                 if p.isRunning { p.terminate() }
-                try? pipe.fileHandleForReading.close()
                 return Result(ok: false, output: "")
             }
+            if eof { Thread.sleep(forTimeInterval: 0.001); continue }
+            var fd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&fd, 1, 60)
+            if ready == 0 || ready < 0 && errno == EINTR { continue }
+            guard ready > 0 else {
+                if p.isRunning { p.terminate() }
+                return Result(ok: false, output: "")
+            }
+            let count = Darwin.read(fd.fd, &buffer, buffer.count)
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0, data.count + count <= 1_048_576 else {
+                if p.isRunning { p.terminate() }
+                return Result(ok: false, output: "")
+            }
+            if count == 0 { eof = true }
+            else { data.append(contentsOf: buffer.prefix(count)) }
         }
-        p.waitUntilExit()
         return Result(ok: p.terminationStatus == 0, output: String(decoding: data, as: UTF8.self))
+    }
+
+    /// Resolve the reviewed executable before changing directory. The
+    /// Terminal shell's aliases or a relative PATH entry in a project
+    /// cannot shadow the program the user approved.
+    static func executable(_ name: String) -> String? {
+        guard WorkspaceSafety.clean(name, max: 512) else { return nil }
+        if name.hasPrefix("/") { return ChatGPTPlan.trustedExecutable(name) ? name : nil }
+        guard !name.contains("/") && !name.hasPrefix("-") else { return nil }
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let nvm = home + "/.nvm/versions/node"
+        let bins = ((try? fm.contentsOfDirectory(atPath: nvm)) ?? []).prefix(100).map { nvm + "/" + $0 + "/bin" }
+        let dirs = ChatGPTPlan.candidateDirectories(home: home, nvmBins: bins) + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            + ChatGPTPlan.pathDirectories(ProcessInfo.processInfo.environment["PATH"], cwd: fm.currentDirectoryPath)
+        var seen: Set<String> = []
+        for dir in dirs where seen.insert(dir).inserted {
+            let path = (dir as NSString).appendingPathComponent(name)
+            if WorkspaceSafety.clean(path), ChatGPTPlan.trustedExecutable(path) { return path }
+        }
+        return nil
+    }
+
+    /// Versioned executables (for example a symlink named "claude") can
+    /// report only a version in ps. Compare the executable file, never argv.
+    static func versionedTool(_ process: String) -> WorkspaceTool? {
+        guard let pid = Int32(process), pid > 0 else { return nil }
+        var bytes = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &bytes, 4096) > 0 else { return nil }
+        let path = String(cString: bytes)
+        if let tool = WorkspaceTool.process(path) { return tool }
+        let name = (path as NSString).lastPathComponent
+        guard name.first?.isNumber == true else { return nil }
+        return [WorkspaceTool.claude, .codex, .gemini, .opencode, .ollama].first { tool in
+            guard let candidate = executable(tool.rawValue) else { return false }
+            return (candidate as NSString).resolvingSymlinksInPath == path
+        }
     }
 
     static var tmux: String? {
         ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/opt/local/bin/tmux", "/usr/bin/tmux"]
-            .first(where: FileManager.default.isExecutableFile)
+            .first(where: { ChatGPTPlan.trustedExecutable($0) })
     }
 
     /// Only look at processes attached to this Terminal tab's tty. A login
     /// shell can be waiting for a child. Prefer the foreground process group.
     static func tab(tty: String, names: [String], directoryHint: String = "") -> WorkspacePane {
-        guard tty.range(of: #"^/dev/tty[a-zA-Z0-9]{1,16}$"#, options: .regularExpression) != nil else {
+        guard WorkspaceSafety.clean(tty, max: 24), tty.range(of: #"^/dev/tty[a-zA-Z0-9]{1,16}$"#, options: .regularExpression) != nil else {
             return WorkspacePane(directory: directoryHint)
         }
         let rows = run("/bin/ps", ["-t", String(tty.dropFirst(5)), "-o", "pid=,pgid=,tpgid=,ucomm="]).output
@@ -54,13 +108,14 @@ enum WorkspaceProcess {
         }
         let candidates = foreground.isEmpty ? attached : foreground
         var tool = identify(names: candidates.map(\.1))
-        if tool == .unknown || tool == .shell {
+        if tool == .unknown || candidates.isEmpty {
             let alternative = identify(names: names)
             if alternative != .shell || candidates.isEmpty { tool = alternative }
         }
         let preferred = candidates.last { WorkspaceTool.process($0.1) == tool } ?? candidates.last
         var directory = directoryHint
         if let pid = preferred?.0 {
+            if tool == .unknown, let identified = versionedTool(pid) { tool = identified }
             let info = run("/usr/sbin/lsof", ["-nP", "-a", "-p", pid, "-d", "cwd", "-Fn"]).output
             if let path = info.split(separator: "\n").first(where: { $0.hasPrefix("n/") }).map({ String($0.dropFirst()) }),
                WorkspaceSafety.clean(path) { directory = path }
@@ -206,23 +261,31 @@ struct TerminalLaunch: Equatable, Sendable {
     var socket: String?
     var details: [String]
     var detachedArguments: [String] = []
+    var programs: [String] = []
 
     static func make(panes: [WorkspacePane], layout: String?, tmux: String? = WorkspaceProcess.tmux,
+                     resolve: (String) -> String? = { $0 },
                      validateFolder: (String) -> Bool = WorkspaceSafety.folderExists) throws -> Self {
         guard (1...32).contains(panes.count) else { throw WorkspaceProblem("Choose between 1 and 32 panes per tab.") }
         let quote = WorkspaceSafety.shellQuote
-        var commands: [String] = [], details: [String] = []
+        var commands: [String] = [], details: [String] = [], programs: [String] = []
         for pane in panes {
             let path = pane.directory
             guard WorkspaceSafety.clean(path), path.hasPrefix("/"), validateFolder(path) else {
                 throw WorkspaceProblem("Choose an existing folder for every pane.")
             }
-            let words = try pane.argv()
+            var words = try pane.argv()
+            if let name = words.first {
+                let located = resolve(name) ?? name
+                guard WorkspaceSafety.clean(located) else { throw WorkspaceProblem("The program path is invalid.") }
+                words[0] = located
+                programs.append(located)
+            }
             let command = words.map(quote).joined(separator: " ")
             commands.append(command)
             details.append("cd -- " + quote(path) + (command.isEmpty ? "" : " && " + command))
         }
-        if layout == nil, panes.count == 1 { return Self(command: details[0], details: details) }
+        if layout == nil, panes.count == 1 { return Self(command: details[0], details: details, programs: programs) }
         guard let tmux else { throw WorkspaceProblem("Install tmux to reproduce this split layout.") }
         guard let layout, let dimensions = TerminalMultiplexer.dimensions(layout) else {
             throw WorkspaceProblem("This split layout is incomplete. Capture it again before running.")
@@ -254,7 +317,7 @@ struct TerminalLaunch: Equatable, Sendable {
         let detached = prefix + steps.enumerated().flatMap { i, step in (i == 0 ? [] : [";"]) + step }
         let args = detached + [";", "attach-session", "-t", "copy"]
         return Self(command: args.map(quote).joined(separator: " "), socket: socket,
-                    details: details, detachedArguments: detached)
+                    details: details, detachedArguments: detached, programs: [tmux] + programs)
     }
 }
 
@@ -262,5 +325,34 @@ extension WorkspaceSafety {
     static func folderExists(_ path: String) -> Bool {
         var d: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &d) && d.boolValue
+    }
+}
+
+/// A copy runs on an isolated socket. Remember only the sockets we created
+/// on this launch and check their actual client tty before using the layout.
+/// Never enumerate all sockets or inspect unrelated sessions.
+final class WorkspaceSockets: @unchecked Sendable {
+    static let shared = WorkspaceSockets()
+    private let lock = NSLock()
+    private var byTTY: [String: String] = [:]
+
+    func remember(_ launch: TerminalLaunch, tty: String) {
+        guard let socket = launch.socket, socket.hasPrefix("freefall-"), UUID(uuidString: String(socket.dropFirst(9))) != nil else { return }
+        lock.withLock {
+            if byTTY.count >= 256, let key = byTTY.keys.first { byTTY[key] = nil }
+            byTTY[tty] = socket
+        }
+    }
+
+    func visible(executable: String, ttys: Set<String>) -> [String: TerminalMultiplexer.Layout] {
+        guard !ttys.isEmpty else { return [:] }
+        var layouts = TerminalMultiplexer(executable: executable).visibleLayouts(only: ttys)
+        let sockets = lock.withLock { byTTY.filter { ttys.contains($0.key) } }
+        for (tty, socket) in sockets where layouts[tty] == nil {
+            guard !Task.isCancelled else { break }
+            let mux = TerminalMultiplexer(executable: executable, socket: socket)
+            if let layout = mux.visibleLayouts(only: [tty])[tty] { layouts[tty] = layout }
+        }
+        return layouts
     }
 }

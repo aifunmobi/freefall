@@ -145,6 +145,7 @@ struct WorkspaceWindow: Identifiable, Equatable, Codable, Sendable {
     var terminalTabCount: Int { Set(panes.map(\.tab)).count }
     var selected = true
     var note: String = ""
+    var sections: [WorkspaceSection]?
 
     var label: String {
         if kind == .terminal {
@@ -191,6 +192,7 @@ struct ObservedDesktop: Sendable {
     }
     var displays: [WorkspaceDisplay]
     var windows: [Window]
+    var front: String?
     func snapshot(name: String) -> WorkspaceSnapshot {
         WorkspaceSnapshot(name: name, displays: displays, windows: windows.map(\.value))
     }

@@ -19,6 +19,8 @@ struct ReplayTarget: Hashable, Sendable {
         case WorkspaceScripts.safari: app = "Safari"
         case WorkspaceScripts.chrome: app = "Chrome"
         case WorkspaceScripts.finder: app = "Finder"
+        case DesktopInspection.textEdit: app = "TextEdit"
+        case DesktopInspection.preview: app = "Preview"
         default: app = bundle
         }
         return "\(app) \(number)"
@@ -34,7 +36,9 @@ enum ReplayAction: Equatable, Sendable {
     case launch(ReplayTarget, Int, TerminalLaunch)
     case selectTab(ReplayTarget, Int)
     case place(ReplayTarget, CGRect)
+    case focus(ReplayTarget)
     case finder(ReplayTarget, CGRect, String)
+    case document(ReplayTarget, CGRect, String)
     case folder(ReplayTarget, String)
     case browser(ReplayTarget, CGRect, [String], Int)
     case tabs(ReplayTarget, Int, [String], Int)
@@ -45,7 +49,7 @@ enum ReplayAction: Equatable, Sendable {
     var bundle: String? {
         switch self {
         case .terminal(let t, _, _), .appendTab(let t, _, _), .launch(let t, _, _), .selectTab(let t, _),
-             .place(let t, _), .finder(let t, _, _), .folder(let t, _), .browser(let t, _, _, _), .tabs(let t, _, _, _):
+             .focus(let t), .place(let t, _), .finder(let t, _, _), .document(let t, _, _), .folder(let t, _), .browser(let t, _, _, _), .tabs(let t, _, _, _):
             return t.bundle
         case .button(let button): return button.bundle
         default: return nil
@@ -54,10 +58,11 @@ enum ReplayAction: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .terminal(let t, _, _), .finder(let t, _, _), .browser(let t, _, _, _): return "Open \(t.label)"
+        case .terminal(let t, _, _), .finder(let t, _, _), .document(let t, _, _), .browser(let t, _, _, _): return "Open \(t.label)"
         case .launch(let t, let i, _): return "Run in \(t.label) · Tab \(i + 1)"
         case .appendTab(let t, let i, _): return "Add tab \(i + 1) in \(t.label)"
         case .selectTab(let t, let i): return "Select tab \(i + 1) in \(t.label)"
+        case .focus(let t): return "Bring \(t.label) to the front"
         case .place(let t, _): return "Move and resize \(t.label)"
         case .folder(let t, _): return "Change folder in \(t.label)"
         case .tabs(let t, _, _, _): return "Update \(t.label)"
@@ -79,15 +84,22 @@ enum ReplayAction: Equatable, Sendable {
         switch self {
         case .terminal(_, let r, let plan): return Self.location(r) + "\n" + command(plan)
         case .launch(_, _, let plan), .appendTab(_, _, let plan): return command(plan)
-        case .selectTab, .pause: return ""
+        case .selectTab, .pause, .focus: return ""
         case .place(_, let r): return Self.location(r)
-        case .finder(_, let r, let path): return Self.location(r) + "\n" + path
+        case .finder(_, let r, let path), .document(_, let r, let path): return Self.location(r) + "\n" + path
         case .folder(_, let path): return path
         case .browser(_, let r, let urls, let selected):
             return ([Self.location(r)] + urls + ["Select tab \(selected + 1)"]).joined(separator: "\n")
         case .tabs(_, _, let urls, let selected): return (urls + ["Select tab \(selected + 1)"]).joined(separator: "\n")
         case .button(let button): return "Existing app · \(button.bundle)\nButton · \(button.identifier)"
         case .checkpoint(let message): return message
+        }
+    }
+
+    var programs: [String] {
+        switch self {
+        case .terminal(_, _, let plan), .launch(_, _, let plan), .appendTab(_, _, let plan): return plan.programs
+        default: return []
         }
     }
 
@@ -110,7 +122,11 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
 
     var needsControl: Bool { actions.contains { $0.bundle != nil } }
 
+    var programs: Set<String> { Set(actions.flatMap(\.programs)) }
+    var missing: [String] { programs.filter { !$0.hasPrefix("/") }.sorted() }
+
     struct Checks {
+        var resolve: (String) -> String? = WorkspaceProcess.executable
         var exists = WorkspaceSafety.folderExists
         var supportsTabs = WorkspaceScripts.supportsNewTabs
         var tmux = WorkspaceProcess.tmux
@@ -160,8 +176,11 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
         }
         func terminalPlan(_ w: WorkspaceWindow, index: Int, target: ReplayTarget, tab: Int) throws -> TerminalLaunch {
             let panes = w.panes.filter { $0.tab == index }
-            let plan = try TerminalLaunch.make(panes: panes, layout: w.layouts[index], tmux: checks.tmux, validateFolder: checks.exists)
+            let plan = try TerminalLaunch.make(panes: panes, layout: w.layouts[index], tmux: checks.tmux, resolve: checks.resolve, validateFolder: checks.exists)
             _ = try WorkspaceScripts.literal(plan.command)
+            if w.layouts[index] != nil, tool == .workflows {
+                warn("Each tmux tab opens with its final recorded pane layout. Intermediate splits are combined.")
+            }
             if panes.contains(where: { $0.evidence == .vision }) {
                 warn("Some programs were identified from screen labels. Check their names carefully.")
             }
@@ -221,6 +240,12 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
                         guard let t = tabs[w.id]?[w.activeTab] else { throw invalidTab }
                         actions.append(.selectTab(t, checks.supportsTabs ? w.activeTab : 0))
                     }
+                case .document:
+                    guard DesktopInspection.eligible(w.page, in: w.bundle) else {
+                        throw WorkspaceProblem("A saved document is unavailable or unsupported. Deselect it before running.")
+                    }
+                    warn("Documents reopen in a new app instance. Both windows refer to the same file on disk.")
+                    actions.append(.document(target, try location(w), w.page))
                 case .finder:
                     try validateFolder(w.page)
                     actions.append(.finder(target, try location(w), w.page))
@@ -234,6 +259,12 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
             }
             guard let target = windows[w.id], target.bundle == w.bundle else { throw invalid }
             switch step.kind {
+            case .focus:
+                guard w.kind != .document else { throw invalid }
+                if w.kind == .terminal, !checks.supportsTabs, let targets = tabs[w.id] {
+                    guard targets.indices.contains(w.activeTab) else { throw invalidTab }
+                    actions.append(.focus(targets[w.activeTab]))
+                } else { actions.append(.focus(target)) }
             case .place:
                 let rect = try location(w)
                 for t in (checks.supportsTabs ? [target] : (tabs[w.id] ?? [target])) {
@@ -273,6 +304,7 @@ extension WorkspaceWindow {
         switch kind {
         case .terminal: return WorkspaceScripts.terminal
         case .finder: return WorkspaceScripts.finder
+        case .document: return DesktopInspection.supported.contains(bundle) ? bundle : nil
         case .safari: return WorkspaceScripts.safari
         case .chrome: return WorkspaceScripts.chrome
         default: return nil

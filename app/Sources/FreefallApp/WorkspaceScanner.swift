@@ -28,6 +28,7 @@ struct WorkspaceScope: Equatable, Sendable {
     }
     var target: Target?
     var includeWeb = false
+    var includeDocuments = false
     var clickTarget: Target?
 
     func allows(bundle: String, pid: pid_t) -> Bool {
@@ -201,7 +202,12 @@ enum WorkspaceScanner {
         }
         try Task.checkCancellation()
         try await permission()
-        let candidates = content.windows.compactMap { w -> Candidate? in
+        let ordered = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])?
+            .compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.intValue } ?? []
+        var rank: [Int: Int] = [:]
+        for (i, id) in ordered.enumerated() { rank[id] = i }
+        let frontPID = await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        var candidates = content.windows.compactMap { w -> Candidate? in
             guard let app = w.owningApplication, scope.allows(bundle: app.bundleIdentifier, pid: app.processID),
                   w.isOnScreen, w.windowLayer == 0, w.frame.width >= 100, w.frame.height >= 60,
                   let display = WorkspaceDisplay.matching(w.frame, in: displays),
@@ -212,10 +218,12 @@ enum WorkspaceScanner {
                                          bundle: app.bundleIdentifier, frame: w.frame)
             return Candidate(window: w, source: source, display: display)
         }
+        candidates.sort { (rank[$0.source.id] ?? Int.max) < (rank[$1.source.id] ?? Int.max) }
         guard candidates.count <= 100 else { throw WorkspaceProblem("Over 100 windows are visible. Choose one app in Private mode.") }
         var metadata: [String: [WorkspaceScripts.Window]] = [:], problems: [String: String] = [:]
         for bundle in WorkspaceScripts.known where scope.readsMetadata(bundle) {
-            let owners = Set(candidates.filter { $0.source.bundle == bundle }.map { $0.source.pid })
+            let visible = candidates.filter { $0.source.bundle == bundle }.map(\.source)
+            let owners = Set(visible.map(\.pid))
             guard !owners.isEmpty else { continue }
             try Task.checkCancellation()
             try await permission()
@@ -225,15 +233,17 @@ enum WorkspaceScanner {
                     guard instances.count == 1, owners == [instances[0].processIdentifier] else {
                         throw WorkspaceProblem("Several app instances are running. Choose a single instance first.")
                     }
-                    return try WorkspaceScripts.metadata(bundle)
+                    return try WorkspaceScripts.metadata(bundle, visible: visible)
                 }
             } catch { problems[bundle] = error.localizedDescription }
         }
-        let ttys = Set(candidates.compactMap { c in
-            c.source.match(metadata[WorkspaceScripts.terminal] ?? []).flatMap { c.source.bundle == WorkspaceScripts.terminal ? $0 : nil }
-        }.flatMap { $0.terminalTabs.map(\.tty) })
-        let tmux = WorkspaceProcess.tmux.map { TerminalMultiplexer(executable: $0).visibleLayouts(only: ttys) } ?? [:]
-        var observed = ObservedDesktop(displays: displays, windows: [])
+        let terminal = WorkspaceScripts.terminal
+        let ttys = Set(candidates.filter { $0.source.bundle == terminal }
+            .compactMap { $0.source.match(metadata[terminal] ?? []) }
+            .flatMap { $0.terminalTabs.map(\.tty) })
+        let tmux = WorkspaceProcess.tmux.map { WorkspaceSockets.shared.visible(executable: $0, ttys: ttys) } ?? [:]
+        let front = candidates.first(where: { $0.source.pid == frontPID })?.source.key
+        var observed = ObservedDesktop(displays: displays, windows: [], front: front)
         for candidate in candidates.reversed() {
             try Task.checkCancellation()
             try await permission()
@@ -241,6 +251,9 @@ enum WorkspaceScanner {
             let info = source.match(metadata[source.bundle] ?? [])
             var window = source.describe(on: candidate.display, metadata: info, tmux: tmux,
                                          error: problems[source.bundle], includeWeb: scope.includeWeb)
+            if ![WorkspaceScripts.safari, WorkspaceScripts.chrome, WorkspaceScripts.finder].contains(source.bundle) {
+                DesktopInspection.inspect(source, window: &window, includeDocuments: scope.includeDocuments, layout: vision)
+            }
             if vision && window.kind == .terminal {
                 window.panes = await WorkspaceVision.inspect(candidate.window, pid: source.pid,
                                                              panes: window.panes, selected: window.activeTab)

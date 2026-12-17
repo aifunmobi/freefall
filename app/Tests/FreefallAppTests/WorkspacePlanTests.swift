@@ -87,6 +87,13 @@ struct WorkspacePlanTests {
             return try #require(attributes[.systemFileNumber] as? UInt64)
         }
         #expect(try Set(captured.panes.map { try inode($0.directory) }) == Set(dirs.map(inode)))
+        let ttys = first.read(["list-panes", "-t", "@0", "-F", "#{pane_tty}"]).output.split(separator: "\n")
+        try #require(ttys.count == 4)
+        for (i, tty) in ttys.enumerated() {
+            let live = WorkspaceProcess.tab(tty: String(tty), names: [])
+            #expect(live.tool == .shell)
+            #expect(try inode(live.directory) == inode(captured.panes[i].directory))
+        }
         let launch = try TerminalLaunch.make(panes: captured.panes, layout: captured.raw)
         let second = TerminalMultiplexer(executable: exe, socket: launch.socket, environment: env)
         try #require(second.socket?.hasPrefix("freefall-") == true)
@@ -117,7 +124,11 @@ extension WorkspacePlanTests {
             programs.append(try WorkspaceScripts.appendTab(window: 20, tty: "/dev/ttys004", command: "cd -- '/tmp'"))
         }
         for bundle in WorkspaceScripts.known where NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) != nil {
-            programs.append(try WorkspaceScripts.windowsSource(bundle: bundle))
+            let source = WorkspaceSource(id: 712, pid: 999, name: "App", bundle: bundle, frame: rect)
+            let metadata = try WorkspaceScripts.windowsSource(bundle: bundle, visible: [source])
+            #expect(metadata.contains("windowNumber is in {712} or windowEdges is in {{-1100, 50, -100, 730}}"))
+            programs.append(metadata)
+            programs.append(try WorkspaceScripts.focus(bundle: bundle, window: 71, tty: "/dev/ttys019"))
             if [WorkspaceScripts.chrome, WorkspaceScripts.safari].contains(bundle) {
                 programs.append(try WorkspaceScripts.updatePages(bundle: bundle, window: 12, prior: 1, urls: urls, selected: 2))
                 programs.append(try WorkspaceScripts.openPages(bundle: bundle, urls: urls, selected: 1, rect: rect))
@@ -132,5 +143,17 @@ extension WorkspacePlanTests {
         #expect(throws: WorkspaceProblem.self) { try WorkspaceScripts.literal("a\nb") }
         #expect(throws: WorkspaceProblem.self) { try WorkspaceScripts.script("com.unexpected", "return") }
         #expect(try WorkspaceScripts.literal("a\"b\\c") == #""a\"b\\c""#)
+    }
+}
+
+extension WorkspacePlanTests {
+    @Test func metadataReadsAreBoundedAndDoNotFallBackToAnUnrelatedProcess() {
+        let start = ProcessInfo.processInfo.systemUptime
+        let hung = WorkspaceProcess.run("/bin/sleep", ["8"], timeout: 0.1)
+        #expect(!hung.ok && hung.output.isEmpty)
+        #expect(ProcessInfo.processInfo.systemUptime - start < 2)
+        #expect(!WorkspaceProcess.run("/usr/bin/yes", ["x"], timeout: 2).ok)
+        #expect(WorkspaceProcess.tab(tty: "/dev/ttys000\n", names: ["codex"]).tool == .unknown)
+        #expect(WorkspaceTool.visualMatch(["Codex (v2.0.1)"]) == .codex)
     }
 }

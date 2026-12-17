@@ -116,3 +116,57 @@ struct WorkflowRecordingTests {
         #expect(recorder.workflow.steps.last?.message == "Step \(WorkflowRecording.limit - 1)")
     }
 }
+
+extension WorkflowRecordingTests {
+    @Test func changeOfFocusTargetsOnlyTheNewWindows() throws {
+        var recorder = WorkflowRecording(name: "Window order", baseline: observation([]))
+        var first = observation([("a", Self.terminal(.codex))])
+        first.front = "a"
+        recorder.observe(first, at: 1)
+        var second = observation([("a", Self.terminal(.codex)), ("b", Self.terminal(.claude))])
+        second.front = "b"
+        recorder.observe(second, at: 2)
+        second.front = "a"
+        recorder.observe(second, at: 3)
+        recorder.observe(second, at: 4)
+        #expect(recorder.workflow.steps.map(\.kind) == [.open, .open, .focus])
+        let plan = try DesktopReplay.prepare(recorder.workflow, on: [Self.screen])
+        #expect(plan.actions.last?.title == "Bring Terminal 1 to the front")
+    }
+
+    @Test func recognizingAnUntouchedBackgroundToolIsNotAStep() {
+        let base = observation([("a", Self.terminal(.unknown))])
+        var recorder = WorkflowRecording(name: "Other work", baseline: base)
+        var known = Self.terminal(.gemini)
+        known.panes[0].evidence = .vision
+        recorder.observe(observation([("a", known)]), at: 2)
+        #expect(recorder.workflow.steps.isEmpty)
+    }
+
+    @Test func buildARecordedTmuxWorkspaceWithFinalPanesAndNoLiveInput() throws {
+        var recorder = WorkflowRecording(name: "Panes", baseline: observation([]))
+        var w = Self.terminal(.shell)
+        recorder.observe(observation([("a", w)]), at: 0)
+        w.layouts = [0: "101x40"]
+        recorder.observe(observation([("a", w)]), at: 1)
+        w.panes[0].region = CGRect(x: 0, y: 0, width: 50.0 / 101, height: 1)
+        w.panes.append(.init(region: CGRect(x: 51.0 / 101, y: 0, width: 50.0 / 101, height: 1), tool: .shell, directory: "/tmp"))
+        recorder.observe(observation([("a", w)]), at: 2)
+        w.panes[0].tool = .codex
+        w.panes[1].tool = .claude
+        recorder.observe(observation([("a", w)]), at: 3)
+        #expect(recorder.workflow.steps.map(\.kind) == [.open, .start])
+        var checks = DesktopReplay.Checks()
+        checks.tmux = "/example/tmux"
+        checks.resolve = { $0 }
+        let plan = try DesktopReplay.prepare(recorder.workflow, on: [Self.screen], checks: checks)
+        #expect(plan.actions.last?.tmuxCommand?.contains("split-window") == true)
+        #expect(plan.actions.last?.tmuxCommand?.contains("send-keys") == false)
+        #expect(plan.actions.last?.detail.contains("'codex'") == true)
+        #expect(plan.actions.last?.detail.contains("'claude'") == true)
+        #expect(plan.notices.contains { $0.contains("Intermediate splits") })
+        w.panes[1].tool = .shell
+        recorder.observe(observation([("a", w)]), at: 4)
+        #expect(recorder.workflow.steps.last?.kind == .checkpoint)
+    }
+}

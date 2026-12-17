@@ -195,10 +195,16 @@ struct WindowEditor: View {
             if !window.note.isEmpty {
                 Text(window.note).font(T.callout).fixedSize(horizontal: false, vertical: true).foregroundStyle(P.ink2)
             }
+            if let sections = window.sections, !sections.isEmpty, window.kind != .terminal || sections.count > 1 {
+                Text("Visible areas   ·   " + sections.map { $0.kind.rawValue }.joined(separator: " · "))
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             if window.kind != .unsupported && (operation == .open || operation == .place) {
                 PlacementEditor(window: $window, displays: displays)
             }
-            if operation == .chooseTab {
+            if operation == .focus {
+                Text("Bring this new window to the front.").font(T.body)
+            } else if operation == .chooseTab {
                 Text("Select tab \(window.activeTab + 1) in the copied window.").font(T.body)
             } else if operation != .place {
                 switch window.kind {
@@ -213,6 +219,7 @@ struct WindowEditor: View {
                         Divider()
                         PaneEditor(pane: $pane, number: index + 1, multiple: window.panes.count > 1)
                     }
+                case .document: Text(window.page).font(T.mono).textSelection(.enabled)
                 case .finder: FolderField(value: $window.page)
                 case .safari, .chrome:
                     ForEach(window.tabs.indices, id: \.self) { i in

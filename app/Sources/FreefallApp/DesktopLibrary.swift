@@ -15,7 +15,8 @@ struct DesktopLibrary {
             let error = WorkspaceProblem("The saved library is invalid or too large. The existing file is unchanged.")
             func unique<T: Identifiable>(_ values: [T]) -> Bool { Set(values.map(\.id)).count == values.count }
             func window(_ w: WorkspaceWindow) -> Bool {
-                w.panes.count <= 300 && unique(w.panes) && w.tabs.count <= 50 && w.layouts.count <= 50
+                (w.sections?.count ?? 0) <= 32 && (w.sections ?? []).allSatisfy { WorkspaceSafety.hasUsableGeometry($0.region) }
+                    && w.panes.count <= 300 && unique(w.panes) && w.tabs.count <= 50 && w.layouts.count <= 50
                     && w.panes.allSatisfy { (0..<50).contains($0.tab) && WorkspaceSafety.hasUsableGeometry($0.region) }
                     && (0..<50).contains(w.activeTab) && WorkspaceSafety.hasUsableGeometry(w.region)
                     && WorkspaceSafety.clean(w.app, max: 200) && WorkspaceSafety.clean(w.bundle, max: 240)

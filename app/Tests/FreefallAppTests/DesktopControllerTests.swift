@@ -34,6 +34,7 @@ struct DesktopControllerTests {
         state.applySessionAccess(access)
         let model = state.desktop
         model.checkInput = { true }
+        model.checks.resolve = { "/opt/homebrew/bin/" + $0 }
         model.screens = { [display] in [display] }
         model.installTap = { _ in true }
         model.makeDriver = { ReplayDriver(send: { _ in Issue.record("unexpected Apple event"); return NSAppleEventDescriptor(string: "") }) }
@@ -74,9 +75,14 @@ struct DesktopControllerTests {
             #expect(!state.live && !state.listening && state.draft == "Keep this draft")
             #expect(client.connection.sentEvents == 0)
             #expect(state.openDesktop(.workflows))
+            model.workspaceOptions.includeWeb = true
+            model.workflowOptions.includeDocuments = true
+            #expect(!model.workflowOptions.includeWeb && !model.workspaceOptions.includeDocuments)
             state.closeDesktop(.workspaces)
+            #expect(model.workspaceOptions == .init() && model.workflowOptions.includeDocuments)
             #expect(!client.accessValid && !client.mayTalk)
             state.closeDesktop(.workflows)
+            #expect(model.workflowOptions == .init())
             #expect(client.accessValid && client.stopped)
             #expect(state.session === client && state.sessionAccess.allows(.workspaces))
             #expect(model.contents.workspaces.isEmpty)
@@ -99,7 +105,7 @@ struct DesktopControllerTests {
                     reply.insert(.init(string: "\(sends)"), at: 0)
                     reply.insert(.init(string: "/dev/ttys00\(sends)"), at: 0)
                     return reply
-                }, pid: { _ in 234 }, installed: { _ in true }, geometry: { [display] in [display] }, checkFrame: false, delay: 0)
+                }, pid: { _ in 234 }, installed: { _ in true }, geometry: { [display] in [display] }, checkFrame: false, executable: { _ in true }, delay: 0)
             }
             model.example()
             #expect(model.save(.workflows))
@@ -154,7 +160,7 @@ struct DesktopControllerTests {
             model.makeDriver = {
                 ReplayDriver(send: { _ in
                     Issue.record("unexpected Apple event"); return NSAppleEventDescriptor(string: "")
-                }, installed: { _ in true }, geometry: { [display] in [display] }, delay: 0)
+                }, installed: { _ in true }, geometry: { [display] in [display] }, executable: { _ in true }, delay: 0)
             }
             model.prepare(.workflows)
             let plan = try #require(model.review)

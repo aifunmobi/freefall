@@ -2,11 +2,24 @@ import AppKit
 import FreefallClient
 import SwiftUI
 
+private struct DesktopPrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(enabled ? P.stratos : P.ink2)
+            .padding(.horizontal, 12).frame(minHeight: 30)
+            .background(RoundedRectangle(cornerRadius: 9).fill(enabled ? (configuration.isPressed ? P.canopyHi : P.canopy) : P.hairline))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+    }
+}
+
 struct DesktopLibraryView: View {
     @ObservedObject var state: AppState
     @ObservedObject var model: DesktopController
     let tool: DesktopTool
     @ViewState private var pending: (() -> Void)?
+    @ViewState private var confirmDiscard = false
     @ViewState private var askDelete = false
     @ViewState private var optionsOpen = false
 
@@ -45,7 +58,7 @@ struct DesktopLibraryView: View {
         .frame(minWidth: 816, idealWidth: 960, maxWidth: .infinity, minHeight: 540, idealHeight: 658, maxHeight: .infinity)
         .foregroundStyle(P.ink)
         .background(P.surface)
-        .alert("Discard unsaved changes?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+        .alert("Discard unsaved changes?", isPresented: $confirmDiscard) {
             Button("Cancel", role: .cancel) { pending = nil }
             Button("Discard", role: .destructive) { let action = pending; pending = nil; action?() }
         } message: { Text("The current draft has unsaved changes. Saved items stay on this Mac.") }
@@ -57,7 +70,7 @@ struct DesktopLibraryView: View {
 
     private func replace(_ action: @escaping () -> Void) {
         guard !model.busy && model.review == nil else { return }
-        if model.changed(tool) { pending = action }
+        if model.changed(tool) { pending = action; confirmDiscard = true }
         else { action() }
     }
 
@@ -74,7 +87,7 @@ struct DesktopLibraryView: View {
                     .font(T.headline).frame(maxWidth: .infinity)
             }
             .controlSize(.large)
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(DesktopPrimaryButton())
             .disabled(model.busy || model.review != nil || model.blocker(tool) != nil)
             .padding(.horizontal, 11)
             .accessibilityIdentifier(capturing ? "desktop.capture" : "desktop.record")
@@ -185,7 +198,11 @@ struct DesktopLibraryView: View {
                         Image(systemName: "lock").foregroundStyle(P.ink2)
                         Text(reason).font(T.callout).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Button("Permissions…") { state.showSessionPermissions() }
+                        if let link = model.systemSettingsLink(tool) {
+                            Button("Open System Settings…") { PermissionsModel.open(link) }
+                        } else {
+                            Button("Permissions…") { state.showSessionPermissions() }
+                        }
                     }
                     .padding(12).background(P.canopySoft, in: RoundedRectangle(cornerRadius: 10))
                 }
@@ -218,7 +235,7 @@ struct DesktopLibraryView: View {
                 Button("Save") { model.save(tool) }
                     .keyboardShortcut("s", modifiers: .command).disabled(!canEdit || !model.changed(tool))
                 Button("Review & \(tool.action.lowercased())…") { model.prepare(tool) }
-                    .buttonStyle(.borderedProminent).disabled(!canEdit)
+                    .buttonStyle(DesktopPrimaryButton()).disabled(!canEdit)
                     .accessibilityIdentifier("desktop.review")
             }
         }
@@ -285,7 +302,11 @@ private struct DesktopScopeView: View {
             Text("What to observe").font(.system(size: 15, weight: .semibold))
             Text(state.captureMode == .app ? "Private mode · \(state.sharedApp ?? "Choose an app")" :
                     "Visible windows on all displays in this Space").font(T.callout).foregroundStyle(P.ink2)
-            Toggle("Include Chrome and Safari tabs", isOn: $model.includeWeb)
+            let options = tool == .workspaces ? $model.workspaceOptions : $model.workflowOptions
+            Toggle("Include saved TextEdit and Preview files", isOn: options.includeDocuments)
+            Text("Reopens supported files in a separate instance. The windows share the same file on disk.")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Toggle("Include Chrome and Safari tabs", isOn: options.includeWeb)
             Text("Saves eligible web addresses, including page paths. Close private Safari windows first. Queries and fragments are skipped.")
                 .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             if tool == .workflows {
@@ -301,6 +322,8 @@ private struct DesktopScopeView: View {
                     .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
+            Button("Manage macOS Automation access…") { PermissionsModel.open("Privacy_Automation") }
+                .buttonStyle(LinkButton())
             Text("macOS may request Automation access. Terminal and Finder information stays on this Mac.")
                 .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
         }
@@ -399,12 +422,12 @@ struct DesktopReviewView: View {
             Divider()
             HStack(spacing: 12) {
                 let reason = model.runBlocker(plan)
-                Text(reason ?? "Commands run with your Mac account. Apps may connect to their services. Stop leaves completed steps in place.")
+                Text(reason ?? "New windows come to the front. Commands use your Mac account. Apps may connect to their services. Stop leaves completed steps in place.")
                     .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Button("Cancel") { model.dismissReview() }.keyboardShortcut(.cancelAction)
                 Button(plan.tool == .workspaces ? "Duplicate once" : "Replay once") { model.approve(plan.id) }
-                    .buttonStyle(.borderedProminent).disabled(reason != nil)
+                    .buttonStyle(DesktopPrimaryButton()).disabled(reason != nil)
                     .accessibilityIdentifier("desktop.approveOnce")
             }
             .controlSize(.large)

@@ -187,6 +187,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
 
+    /// Two independent, accessible test panes. The live workspace test
+    /// targets this exact process; the default fixture stays unchanged.
+    func desktopFixture(_ w: NSWindow) {
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 225)
+        w.setContentSize(frame.size)
+        let panes = NSSplitView(frame: frame)
+        panes.isVertical = true
+        panes.dividerStyle = .thin
+        for label in ["OpenAI Codex", "Claude Code"] {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 299, height: 225))
+            let text = NSTextView(frame: scroll.bounds)
+            text.string = label
+            text.isEditable = false
+            text.textContainerInset = NSSize(width: 12, height: label == "OpenAI Codex" ? 30 : 124)
+            text.font = NSFont.monospacedSystemFont(ofSize: 24, weight: .medium)
+            text.backgroundColor = .black
+            text.textColor = .white
+            text.autoresizingMask = [.width, .height]
+            scroll.documentView = text
+            panes.addArrangedSubview(scroll)
+        }
+        w.contentView = panes
+        panes.adjustSubviews()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
         startEventLog()
@@ -194,12 +219,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 340),
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         w.title = "FixtureApp"
-        w.contentView = NSHostingView(rootView: FixtureView(model: model))
+        if ProcessInfo.processInfo.environment["FIXTURE_SCENARIO"] == "desktop" { desktopFixture(w) }
+        else { w.contentView = NSHostingView(rootView: FixtureView(model: model)) }
         w.isReleasedWhenClosed = false
         if let screen = NSScreen.main {
             // bottom-right corner of the main screen, away from where people work
             let f = screen.visibleFrame
-            w.setFrameOrigin(NSPoint(x: f.maxX - 460, y: f.minY + 40))
+            w.setFrameOrigin(NSPoint(x: f.maxX - w.frame.width - 40, y: f.minY + 40))
         }
         // On every Space (also next to full-screen apps), so tests do not depend
         // on which Space the user is in. Show without activating: tests run

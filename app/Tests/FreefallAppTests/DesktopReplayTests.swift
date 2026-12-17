@@ -16,12 +16,14 @@ struct DesktopReplayTests {
 
     private func driver(_ events: @escaping ReplayDriver.Script) -> ReplayDriver {
         ReplayDriver(send: events, pid: { _ in 123 }, installed: { _ in true }, geometry: { [screen] in [screen] },
-                     checkFrame: false, delay: 0)
+                     checkFrame: false, executable: { _ in true }, delay: 0)
     }
 
     @Test func threeLaunchesAndThreeMovesUseTheReviewedCommandsAndTheirOwnWindowIDs() async throws {
         var original = example
-        let plan = try DesktopReplay.prepare(original, on: [screen])
+        var checks = DesktopReplay.Checks()
+        checks.resolve = { "/mock/bin/" + $0 }
+        let plan = try DesktopReplay.prepare(original, on: [screen], checks: checks)
         #expect(plan.actions.count == 6)
         let tools = ["codex", "claude", "gemini"]
         original.steps[0].window?.panes[0].tool = .custom
@@ -35,7 +37,7 @@ struct DesktopReplayTests {
         try await run.run(plan, validate: {}, progress: { progress.append($0) }, checkpoint: { _ in Issue.record("Unexpected pause") })
         #expect(progress == Array(0...5) && sources.count == 6)
         for i in 0..<3 {
-            let command = "cd -- '/tmp' && '\(tools[i])'"
+            let command = "cd -- '/tmp' && '/mock/bin/\(tools[i])'"
             #expect(plan.actions[i].detail.contains(command))
             #expect(sources[i].contains("do script \"\(command)\""))
             #expect(!sources[i].contains("edited-after-review"))
@@ -154,5 +156,41 @@ struct DesktopReplayTests {
         #expect(plan.actions[0].detail.contains("480 × 900 pt at (10, 20)"))
         #expect(plan.actions[1].detail.contains("480 × 900 pt at (970, 20)"))
         #expect(!plan.actions.contains(where: { $0.detail.contains("claude") }))
+    }
+}
+
+extension DesktopReplayTests {
+    @Test func preflightStopsBeforeFirstWindowIfAnyProgramIsMissing() async throws {
+        var checks = DesktopReplay.Checks()
+        checks.resolve = { $0 == "claude" ? nil : "/fake/bin/\($0)" }
+        let plan = try DesktopReplay.prepare(example, on: [screen], checks: checks)
+        #expect(plan.missing == ["claude"])
+        #expect(plan.actions[0].detail.contains("/fake/bin/codex"))
+        var calls = 0
+        let driver = ReplayDriver(send: { _ in calls += 1; return created(1) },
+                                  installed: { _ in true }, geometry: { [screen] in [screen] },
+                                  executable: { $0.hasPrefix("/") }, delay: 0)
+        await #expect(throws: WorkspaceProblem.self) {
+            try await driver.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+        }
+        #expect(calls == 0)
+        #expect(WorkspaceProcess.executable("/bin/sh") == "/bin/sh")
+        #expect(WorkspaceProcess.executable("../sh") == nil)
+        #expect(WorkspaceProcess.executable(".") == nil)
+    }
+}
+
+extension DesktopReplayTests {
+    /// An optional, read-only integration check. No shell, agent, account
+    /// command or visible terminal is started by this test.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FREEFALL_VERIFY_LOCAL_CLIS"] == "1"))
+    func theThreeInstalledToolsResolveBeforeApproval() throws {
+        let prepared = try DesktopReplay.prepare(example, on: [screen])
+        try #require(prepared.missing.isEmpty)
+        #expect(Set(prepared.programs.map { ($0 as NSString).lastPathComponent }) == ["codex", "claude", "gemini"])
+        #expect(prepared.programs.allSatisfy { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) })
+        for (step, name) in zip(prepared.actions, ["codex", "claude", "gemini"]) {
+            #expect(step.detail.contains("/" + name + "'"))
+        }
     }
 }
