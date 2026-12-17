@@ -117,6 +117,85 @@ struct SessionAccessAppTests {
         }
     }
 
+    @Test func twoRapidSubmissionsKeepTheSecondDraftUntilTheFirstTaskFinishes() throws {
+        try withApp { state, _ in
+            let client = attach(state)
+            state.draft = "Open the chart"
+            state.ask(state.draft)
+            #expect(state.draft.isEmpty && state.canStopTask)
+            state.draft = "Read the first number"
+            state.ask(state.draft)
+            #expect(client.connection.sentEvents == 1)
+            #expect(state.draft == "Read the first number")
+            client.events.task(.init(taskID: "1", state: "active", title: "Open the chart"))
+            state.ask(state.draft)
+            #expect(client.connection.sentEvents == 1 && state.draft == "Read the first number")
+            client.events.task(.init(taskID: "1", state: "done", title: "Open the chart"))
+            #expect(client.connection.sentEvents == 1)
+            state.ask(state.draft)
+            #expect(client.connection.sentEvents == 2 && state.draft.isEmpty)
+            state.stop()
+            #expect(!state.canStopTask)
+        }
+    }
+
+    @Test func refusalRestoresOnlyMyRequestAndNeverOverwritesNewerText() throws {
+        try withApp { state, _ in
+            let client = attach(state)
+            state.draft = "Find a button"
+            state.ask(state.draft)
+            client.events.error(.init(code: "missing_key", message: "No key"))
+            #expect(state.draft == "Find a button" && client.connection.sentEvents == 1)
+            state.ask(state.draft)
+            state.draft = "Keep me"
+            client.events.error(.init(code: "bad_event", message: "Busy"))
+            #expect(state.draft == "Keep me" && client.connection.sentEvents == 2)
+            state.ask("Previous task", replay: true)
+            #expect(state.draft == "Keep me" && client.connection.sentEvents == 3)
+            state.draft = ""
+            client.events.error(.init(code: "dry_run_only", message: "Dry run only"))
+            #expect(state.draft.isEmpty)
+        }
+    }
+
+    @Test func connectingRequestStaysExclusiveAndIsNeverReplayedAfterLoss() throws {
+        try withApp { state, _ in
+            var selection = state.sessionAccess
+            selection.set(.screen, to: .session)
+            state.applySessionAccess(selection)
+            let client = attach(state)
+            state.status = .connecting
+            state.draft = "Open the chart"
+            state.ask(state.draft)
+            client.events.connected(SessionCreated(session: "now"))
+            let count = client.connection.sentEvents
+            #expect(count > 0 && state.pendingText.isEmpty)
+            state.draft = "Wait"
+            state.ask(state.draft)
+            #expect(state.draft == "Wait" && count == client.connection.sentEvents)
+            client.events.disconnected("lost")
+            #expect(state.draft == "Wait" && state.pendingText.isEmpty && !state.canStopTask)
+            state.applySessionAccess(selection)
+            let replacement = attach(state)
+            state.ask(state.draft)
+            #expect(replacement.connection.sentEvents == 1 && state.draft.isEmpty)
+            client.events.error(.init(code: "bad_event", message: "Old connection"))
+            #expect(state.draft.isEmpty && state.canStopTask)
+        }
+    }
+
+    @Test func failedConnectionRestoresUnsentTextAndNeverResubmitsIt() throws {
+        try withApp { state, _ in
+            state.ensureBrain = { _, done in done(.failed("Startup failed")) }
+            state.draft = "Open the chart"
+            state.ask(state.draft)
+            #expect(state.draft == "Open the chart" && state.pendingText.isEmpty)
+            let replacement = attach(state)
+            state.ask(state.draft)
+            #expect(replacement.connection.sentEvents == 1 && state.draft.isEmpty)
+        }
+    }
+
     @Test func startingLiveNeverSubmitsAnUnfinishedPushToTalk() throws {
         try withApp { state, mic in
             let client = attach(state)

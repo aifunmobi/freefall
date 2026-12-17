@@ -77,7 +77,7 @@ final class UpdateController: NSObject {
         let activeTask = state.status == .connected && state.brainSession != nil
             && TaskBook.activeIndex(session: state.brainSession, in: state.tasks) != nil
         return activeTask || state.menuBarActivity.isActive || state.overlay.model.confirm != nil
-            || !state.pendingText.isEmpty || state.session?.inputUnfinished == true
+            || state.startingText != nil || !state.pendingText.isEmpty || state.session?.inputUnfinished == true
     }
 
     func runner() -> UpdateCheck.Runner? {

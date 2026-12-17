@@ -373,6 +373,9 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    /// Between sending a typed request and the first task update the brain
+    /// may already be busy. Never submit another draft into that gap.
+    @Published private(set) var startingText: PendingText?
     @Published var listening = false
     @Published var live = false
     @Published private(set) var liveMuted = false
@@ -803,10 +806,10 @@ final class AppState: ObservableObject {
     var sessionOpen: Bool { status == .connected || status == .connecting }
     var canStopTask: Bool {
         microphoneOpen || live || current != nil || menuBarActivity.isActive || status == .connecting
-            || waitingForTalk || !pendingText.isEmpty || session?.inputUnfinished == true || overlay.model.confirm != nil
+            || waitingForTalk || startingText != nil || !pendingText.isEmpty || session?.inputUnfinished == true || overlay.model.confirm != nil
     }
     var canStartLive: Bool {
-        onboarded && !firstLook && !live && !listening && !waitingForTalk && pendingText.isEmpty
+        onboarded && !firstLook && !live && !listening && !waitingForTalk && startingText == nil && pendingText.isEmpty
             && microphoneAllowed && !voiceKeptLocal && !voiceStaysLocal
     }
     var microphoneAllowed: Bool { sessionAccess.permitsConnection() && sessionAccess.allows(.microphone) }
@@ -1063,6 +1066,7 @@ final class AppState: ObservableObject {
     func failPending(_ why: String) {
         if listening { finishListening() }
         discardAudioRoute()
+        if !firstLook, demo != .running, let request = pendingText.first { restoreDraft(request) }
         pendingText.removeAll()
         if firstLook {
             firstLookState = .failed(why)
@@ -1183,7 +1187,7 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            queued.forEach { self.sendRequest($0, to: s) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1250,6 +1254,11 @@ final class AppState: ObservableObject {
         s.events.error = { [weak self, weak s] e in
             guard let s, self?.session === s else { return }
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
+            if let self, let request = self.startingText,
+               ["bad_event", "missing_key", "dry_run_only"].contains(e.code) {
+                self.startingText = nil
+                self.restoreDraft(request)
+            }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
@@ -1262,21 +1271,32 @@ final class AppState: ObservableObject {
         s.events.log = { NSLog("Freefall: %@", $0) }
     }
 
+    private func sendRequest(_ request: PendingText, to client: ClientSession) {
+        if !firstLook && demo != .running { startingText = request }
+        client.sendText(request.text, replay: request.replay)
+    }
+
+    /// A refusal leaves the user's own text available for editing. Replayed
+    /// model titles must never be turned into user-authored drafts.
+    private func restoreDraft(_ request: PendingText) {
+        if draft.isEmpty && !request.replay { draft = request.text }
+    }
+
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        if status == .connected, current != nil || session?.inputUnfinished == true {
+        if status == .connected, startingText != nil || current != nil || session?.inputUnfinished == true {
             // input.text.append would be refused as busy. Leave the draft
             // visible for an explicit retry, never replay it automatically.
             showProblem("Finish or stop the current task before sending another request.")
             return
         }
-        if waitingForTalk {
+        if listening || waitingForTalk {
             notify(CompanionNotice(short: "Voice request is waiting",
-                                   full: "Wait for your voice request to connect or press Stop before sending this one."), state: .error)
+                                   full: "Finish your voice request or press Stop before sending this one."), state: .error)
             return
         }
         // Name a missing permission now, instead of sending a request no frame can follow.
@@ -1284,8 +1304,10 @@ final class AppState: ObservableObject {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
+        let request = PendingText(text: t, replay: replay)
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t, replay: replay)  // also resumes input after a stop
+            if !replay { draft = "" }
+            sendRequest(request, to: session)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
             guard pendingText.isEmpty else {
@@ -1293,10 +1315,10 @@ final class AppState: ObservableObject {
                                        full: "Wait for the first request to connect, then send this one again."), state: .error)
                 return  // keep the second draft available for retry
             }
-            pendingText.append(PendingText(text: t, replay: replay))
+            pendingText.append(request)
+            if !replay { draft = "" }  // connect() may fail synchronously and restore the draft
             if status != .connecting { connect() }
         }
-        draft = ""
     }
 
     // MARK: - First-run dry run
@@ -1433,6 +1455,7 @@ final class AppState: ObservableObject {
     }
 
     private func finishDisconnectedTasks() {
+        startingText = nil  // an uncertain request must never be replayed
         confirmationWait = nil
         guard tasks.contains(where: { $0.state == "active" || $0.state == "queued" }) else { return }
         TaskBook.finishDisconnected(&tasks)
@@ -1442,6 +1465,7 @@ final class AppState: ObservableObject {
     /// Stop and double Escape discard a partial recording. A later key-up
     /// must not send an audio-end event and start another task.
     private func cancelAudioInput() {
+        startingText = nil
         pendingText.removeAll()
         wantsLive = false
         discardAudioRoute()
@@ -1623,7 +1647,7 @@ final class AppState: ObservableObject {
             overlay.model.showError("Send or stop your voice request first")
             return
         }
-        if waitingForTalk || !pendingText.isEmpty {
+        if waitingForTalk || startingText != nil || !pendingText.isEmpty {
             overlay.model.showError("Another request is connecting")
             return
         }
@@ -1721,7 +1745,7 @@ final class AppState: ObservableObject {
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
-        guard !waitingForTalk, pendingText.isEmpty else {
+        guard !waitingForTalk, startingText == nil, pendingText.isEmpty else {
             overlay.model.showError("Another request is connecting")
             return
         }
@@ -1891,6 +1915,7 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        if t.title == startingText?.text, t.state != "queued" { startingText = nil }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: memoryAllowed, firstRun: forcedMode != nil),

@@ -22,6 +22,7 @@ struct ComposerView: View {
         if state.liveMuted { return "Mic muted · " + state.menuBarTitle }
         if state.live { return "Live · " + state.menuBarTitle }
         if state.label == .waiting { return "Waiting for your confirmation" }
+        if state.startingText != nil { return "Waiting for the task to start…" }
         if state.current != nil && canSend { return "Finish or stop the current task to send this draft" }
         if let task = state.current { return task.displayTitle }
         if case .unreachable = state.status { return "Connection lost · Open details" }
