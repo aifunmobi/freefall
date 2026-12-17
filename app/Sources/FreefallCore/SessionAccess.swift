@@ -5,6 +5,7 @@ import Foundation
 public struct SessionAccess: Equatable, Sendable {
     public enum Capability: String, CaseIterable, Sendable {
         case screen, accessibility, microphone, control, inputMonitoring, memory
+        case workspaces, workflows
     }
 
     public enum Duration: String, Codable, CaseIterable, Sendable {
@@ -29,7 +30,8 @@ public struct SessionAccess: Equatable, Sendable {
     /// Compatibility for an install without limits, and for the standalone
     /// client. Once saved, missing entries are *off*, never reset to Always.
     public init() {
-        for capability in Capability.allCases {
+        // The two new local tools always start off, even on an existing Mac.
+        for capability in Capability.allCases where capability != .workspaces && capability != .workflows {
             grants[capability] = Grant(duration: .always, until: nil)
         }
     }

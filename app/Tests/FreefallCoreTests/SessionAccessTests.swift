@@ -3,6 +3,19 @@ import FreefallCore
 import Testing
 
 struct SessionAccessTests {
+    @Test func localObservationIsExplicitAndTheGrantsAreIndependent() {
+        var access = SessionAccess()
+        #expect(!access.allows(.workspaces))
+        #expect(!access.allows(.workflows))
+        access.set(.workspaces, to: .session)
+        #expect(access.allows(.workspaces))
+        #expect(!access.allows(.workflows))
+        access.set(.workflows, to: .always)
+        access.expire(endingSession: true)
+        #expect(!access.allows(.workspaces))
+        #expect(access.allows(.workflows))
+    }
+
     @Test func permissionsAreIndependentAndOnlyPersistentGrantsSurviveRelaunch() throws {
         let name = "ai.freefall.tests.access.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))

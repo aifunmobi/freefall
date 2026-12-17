@@ -119,6 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
         state.showComposer = { [weak self] in self?.showComposer() }
         state.showSessionPermissions = { [weak self] in self?.show("permissions") }
+        state.showDesktopTool = { [weak self] in self?.show($0.rawValue) }
+        state.$desktopWindows.combineLatest(state.$desktopActivity)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refreshIndicator() }
+            .store(in: &accessObservers)
         for observer in [
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification),
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification),
@@ -391,6 +395,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     /// sentence as tooltip and accessibility label; the bare icon otherwise.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
+        if state.desktopOpen {
+            item.length = NSStatusItem.variableLength
+            b.imagePosition = .imageLeading
+            b.image = StatusIcon.image(running: state.desktopActivity != nil)
+            b.title = " " + (state.desktopActivity ?? "Local only")
+            b.toolTip = state.desktopActivity == nil ? "Close Workspaces and Workflows to resume sharing." :
+                "Local only. Click for the controls or double-press Escape to stop."
+            b.setAccessibilityLabel("Freefall" + b.title)
+            return
+        }
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
         let label = activity.displayLabel
@@ -417,6 +431,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
             popover.performClose(nil)
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
+            return
+        }
+        if let tool = state.desktop.activity?.tool, state.desktopOpen {
+            show(tool.rawValue)
             return
         }
         if popover.isShown {
@@ -448,9 +466,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         } else {
             item("Start Live voice", #selector(startVoice), enabled: state.canStartLive)
         }
+        if state.desktop.activity == .recording {
+            item("Finish recording", #selector(finishRecording))
+        }
         item("Stop task", #selector(stopTask), enabled: state.canStopTask)
         if state.canStopTask { item("Stop task and hide", #selector(stopAndHide)) }
-        if state.sessionOpen || state.reconnectAttempt > 0 { item("End session", #selector(endSession)) }
+        if state.sessionOpen || state.reconnectAttempt > 0 || state.sessionAccess.hasSessionGrants || state.desktopActivity != nil {
+            item("End session", #selector(endSession))
+        }
+        menu.addItem(.separator())
+        item("Workspaces…", #selector(openWorkspaces))
+        item("Workflows…", #selector(openWorkflows))
         menu.addItem(.separator())
         item("Session permissions…", #selector(openPermissionsWindow))
     }
@@ -480,6 +506,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         return m
     }
 
+    @objc func openWorkspaces() { show("workspaces") }
+    @objc func openWorkflows() { show("workflows") }
+    @objc func finishRecording() { state.desktop.stopRecording(); show("workflows") }
     @objc func openPermissionsWindow() { show("permissions") }
     @objc func openSettingsWindow() { show("settings") }
 
@@ -491,6 +520,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     }
 
     func show(_ name: String) {
+        if let tool = DesktopTool(rawValue: name), !state.openDesktop(tool) {
+            state.overlay.model.showError("Finish or stop the current task first")
+            return
+        }
         composer?.orderOut(nil)
         popover.performClose(nil)
         // Closing the permissions editor without applying discards its draft.
@@ -515,6 +548,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 /// Freefall must never use its own tagged mouse or keyboard events to edit
 /// grants, approve disclosure or change safety settings.
 final class FreefallWindow: NSWindow {
+    var afterClosing: (() -> Void)?
+    override func close() {
+        super.close()
+        afterClosing?()
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if InjectedInput.isOurs(event.cgEvent) { return }
         super.sendEvent(event)
@@ -536,6 +575,11 @@ enum AppWindows {
                                               permissionsGranted: PermissionsModel.allGranted))
             view = AnyView(OnboardingView(state: state, flow: flow, finish: onboardingDone))
             style.insert(.fullSizeContentView)
+        case "workspaces", "workflows":
+            let tool = DesktopTool(rawValue: name) ?? .workspaces
+            view = AnyView(DesktopLibraryView(state: state, model: state.desktop, tool: tool))
+            title = tool.label
+            style.insert(.resizable)
         case "permissions":
             view = AnyView(SessionAccessView(state: state, done: onboardingDone))
             title = "Freefall"
@@ -557,6 +601,11 @@ enum AppWindows {
         let w = FreefallWindow(contentViewController: host)
         w.styleMask = style
         w.title = title
+        if let tool = DesktopTool(rawValue: name) {
+            w.afterClosing = { [weak state] in state?.closeDesktop(tool) }
+            w.setContentSize(NSSize(width: 960, height: 658))
+            w.contentMinSize = NSSize(width: 816, height: 540)
+        }
         if name == "onboarding" {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden

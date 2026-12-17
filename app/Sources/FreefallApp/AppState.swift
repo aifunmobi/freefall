@@ -153,6 +153,39 @@ final class AppState: ObservableObject {
     @Published private(set) var sessionAccess: SessionAccess
     var showSessionPermissions: () -> Void = {}
     var showComposer: () -> Void = {}
+    var showDesktopTool: (DesktopTool) -> Void = { _ in }
+    @Published var desktopWindows = Set<DesktopTool>()
+    @Published var desktopActivity: String?
+    lazy var desktop = DesktopController(state: self, library: DesktopLibrary(directory: memory.directory))
+    var desktopOpen: Bool { !desktopWindows.isEmpty }
+
+    @discardableResult func openDesktop(_ tool: DesktopTool) -> Bool {
+        if !desktopOpen {
+            guard !canStopTask, !firstLook, !insertPending, demo != .running, reconnectAttempt == 0 else {
+                showProblem("Finish or stop the current task and voice input before opening \(tool.label).")
+                return false
+            }
+            session?.pauseForLocalTools()
+        }
+        desktopWindows.insert(tool)
+        desktop.load()
+        return true
+    }
+
+    func closeDesktop(_ tool: DesktopTool) {
+        guard desktopWindows.remove(tool) != nil else { return }
+        desktop.closed(tool)
+        if !desktopOpen {
+            session?.resumeAfterLocalTools()
+            if status == .connected { sendMemory() }
+        }
+    }
+
+    private func deferToDesktop() -> Bool {
+        guard desktopOpen else { return false }
+        showProblem("Close Workspaces and Workflows to resume model requests.")
+        return true
+    }
     @Published var compactComposer: Bool {
         didSet { defaults.set(compactComposer, forKey: "compactComposer") }
     }
@@ -165,6 +198,7 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode != oldValue, desktopOpen { desktop.cancel() }
             if mode != oldValue, let active = session {
                 if listening { finishListening() }
                 discardAudioRoute()
@@ -714,6 +748,7 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
+        if changed && desktopOpen { desktop.cancel() }
         guard changed, session != nil else { return }
         connect()
     }
@@ -805,11 +840,11 @@ final class AppState: ObservableObject {
 
     var sessionOpen: Bool { status == .connected || status == .connecting }
     var canStopTask: Bool {
-        microphoneOpen || live || current != nil || menuBarActivity.isActive || status == .connecting
+        desktopActivity != nil || microphoneOpen || live || current != nil || menuBarActivity.isActive || status == .connecting
             || waitingForTalk || startingText != nil || !pendingText.isEmpty || session?.inputUnfinished == true || overlay.model.confirm != nil
     }
     var canStartLive: Bool {
-        onboarded && !firstLook && !live && !listening && !waitingForTalk && startingText == nil && pendingText.isEmpty
+        !desktopOpen && onboarded && !firstLook && !live && !listening && !waitingForTalk && startingText == nil && pendingText.isEmpty
             && microphoneAllowed && !voiceKeptLocal && !voiceStaysLocal
     }
     var microphoneAllowed: Bool { sessionAccess.permitsConnection() && sessionAccess.allows(.microphone) }
@@ -859,7 +894,7 @@ final class AppState: ObservableObject {
     /// independently refuses frames, audio and commands past the deadline.
     func refreshSessionAccess(at now: Date = Date()) {
         guard sessionAccess.expired(at: now) else { scheduleAccessExpiry(); return }
-        if sessionOpen || listening || live || reconnectAttempt > 0 {
+        if sessionOpen || listening || live || reconnectAttempt > 0 || desktopActivity != nil {
             endSession(at: now)
             notify(CompanionNotice(short: "Day access expired",
                                    full: "The session ended. Review Session permissions before reconnecting."), state: .paused)
@@ -1184,6 +1219,7 @@ final class AppState: ObservableObject {
                 return
             }
             self.rememberedTaskIDs.removeAll()
+            if self.desktopOpen { self.reconnectAttempt = 0; s.pauseForLocalTools(); return }
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
@@ -1203,6 +1239,7 @@ final class AppState: ObservableObject {
         s.events.stopped = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
             self.cancelAudioInput()
+            if self.desktopOpen { self.desktop.cancel() }
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -1286,6 +1323,7 @@ final class AppState: ObservableObject {
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
+        guard !deferToDesktop() else { return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if status == .connected, startingText != nil || current != nil || session?.inputUnfinished == true {
@@ -1335,6 +1373,7 @@ final class AppState: ObservableObject {
     /// A safe first run: a dry-run session (nothing is posted to any app) with
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
+        guard !deferToDesktop() else { return }
         if let missing = missingKey {
             demo = .failed(missing + " Or go back and pick the Demo model.")
             return
@@ -1355,6 +1394,7 @@ final class AppState: ObservableObject {
     static let instantDemoText = "scroll down"
 
     func runInstantDemo() {
+        guard !deferToDesktop() else { return }
         demo = .running
         demoInstant = true
         demoSaid = ""
@@ -1400,6 +1440,7 @@ final class AppState: ObservableObject {
     /// "See it work first": "scroll down" as a dry run, before any key,
     /// consent or permission. The brain matches it before any model call.
     func runFirstLook() {
+        guard !deferToDesktop() else { return }
         guard firstLookAvailable, !firstLook else { return }
         firstLook = true
         firstLookState = .running
@@ -1455,6 +1496,7 @@ final class AppState: ObservableObject {
     }
 
     private func finishDisconnectedTasks() {
+        if desktopOpen { desktop.cancel() }
         startingText = nil  // an uncertain request must never be replayed
         confirmationWait = nil
         guard tasks.contains(where: { $0.state == "active" || $0.state == "queued" }) else { return }
@@ -1474,6 +1516,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        if desktopOpen { desktop.cancel() }
         cancelAudioInput()  // also while no session is connected
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
@@ -1641,6 +1684,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        if on && deferToDesktop() { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         if listening {
@@ -1743,6 +1787,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        guard !deferToDesktop() else { return }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard !waitingForTalk, startingText == nil, pendingText.isEmpty else {
@@ -1863,6 +1908,7 @@ final class AppState: ObservableObject {
     /// current mode (Dry run only shows it). The popover closes first so
     /// focus goes back to that app.
     func insertAnswer(after delay: TimeInterval = 0.35) {
+        guard !deferToDesktop() else { return }
         guard let answer else { return }
         guard controlAllowed else {
             answerNote = "Computer control is off in Session permissions."

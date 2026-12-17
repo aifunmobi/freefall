@@ -1,0 +1,158 @@
+import AppKit
+import Testing
+@testable import FreefallApp
+
+@MainActor
+struct DesktopReplayTests {
+    private var screen: WorkspaceDisplay { WorkflowRecordingTests.screen }
+    private var example: RecordedWorkflow { .example(display: screen, folder: "/tmp") }
+
+    private func created(_ n: Int) -> NSAppleEventDescriptor {
+        let reply = NSAppleEventDescriptor.list()
+        reply.insert(.init(string: "\(n + 700)"), at: 0)
+        reply.insert(.init(string: "/dev/ttys00\(n)"), at: 0)
+        return reply
+    }
+
+    private func driver(_ events: @escaping ReplayDriver.Script) -> ReplayDriver {
+        ReplayDriver(send: events, pid: { _ in 123 }, installed: { _ in true }, geometry: { [screen] in [screen] },
+                     checkFrame: false, delay: 0)
+    }
+
+    @Test func threeLaunchesAndThreeMovesUseTheReviewedCommandsAndTheirOwnWindowIDs() async throws {
+        var original = example
+        let plan = try DesktopReplay.prepare(original, on: [screen])
+        #expect(plan.actions.count == 6)
+        let tools = ["codex", "claude", "gemini"]
+        original.steps[0].window?.panes[0].tool = .custom
+        original.steps[0].window?.panes[0].program = "edited-after-review"
+        var sources = [String](), progress = [Int]()
+        let run = driver { source in
+            sources.append(source)
+            if sources.count <= 3 { return created(sources.count) }
+            return .init(string: String(700 + sources.count - 3))
+        }
+        try await run.run(plan, validate: {}, progress: { progress.append($0) }, checkpoint: { _ in Issue.record("Unexpected pause") })
+        #expect(progress == Array(0...5) && sources.count == 6)
+        for i in 0..<3 {
+            let command = "cd -- '/tmp' && '\(tools[i])'"
+            #expect(plan.actions[i].detail.contains(command))
+            #expect(sources[i].contains("do script \"\(command)\""))
+            #expect(!sources[i].contains("edited-after-review"))
+            #expect(sources[3+i].contains("window id \(701+i)"))
+            #expect(sources[3+i].contains("/dev/ttys00\(i+1)"))
+            #expect(sources[3+i].contains("{\(600*i), 25, \(600*(i+1)), 925}"))
+        }
+        await #expect(throws: WorkspaceProblem.self) {
+            try await run.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+        }
+        #expect(sources.count == 6)
+    }
+
+    @Test func incompletePlansFailBeforeAnyAction() throws {
+        var w = example
+        w.steps[2].window?.panes[0].directory = "/never"
+        var checks = DesktopReplay.Checks()
+        checks.exists = { $0 == "/tmp" }
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(w, on: [screen], checks: checks) }
+        w = example
+        w.steps.swapAt(0, 3)
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(w, on: [screen]) }
+        w = example
+        w.steps[5].window?.bundle = WorkspaceScripts.finder
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(w, on: [screen]) }
+        w = example
+        w.steps.append(w.steps[0])
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(w, on: [screen]) }
+        w = example
+        w.steps.append(.init(kind: .start, window: w.steps[0].window))
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(w, on: [screen]) }
+        w = example
+        w.steps.append(.init(kind: .pause, seconds: .infinity))
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(w, on: [screen]) }
+    }
+
+    @Test func noActionAfterPermissionLossOrUnknownResult() async throws {
+        let plan = try DesktopReplay.prepare(example, on: [screen])
+        var count = 0
+        let first = driver { _ in count += 1; return created(count) }
+        await #expect(throws: WorkspaceProblem.self) {
+            try await first.run(plan, validate: {
+                if count >= 2 { throw WorkspaceProblem("Expired") }
+            }, progress: { _ in }, checkpoint: { _ in })
+        }
+        #expect(count == 2)
+        count = 0
+        let duplicate = driver { _ in count += 1; return created(1) }
+        await #expect(throws: WorkspaceProblem.self) {
+            try await duplicate.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+        }
+        #expect(count == 2)
+        count = 0
+        let invalid = driver { _ in count += 1; return NSAppleEventDescriptor(string: "unidentified") }
+        await #expect(throws: WorkspaceProblem.self) {
+            try await invalid.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+        }
+        #expect(count == 1)
+    }
+
+    @Test func abortsOnMissingAppOrDisplayBeforeFirstCommand() async throws {
+        let plan = try DesktopReplay.prepare(example, on: [screen])
+        for present in [true, false] {
+            let driver = ReplayDriver(send: { _ in Issue.record("sent command"); return self.created(1) },
+                                      installed: { _ in !present }, geometry: { present ? [self.screen] : [] })
+            await #expect(throws: WorkspaceProblem.self) {
+                try await driver.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+            }
+        }
+    }
+
+    @Test func useOnlyTheNewTabsTTYAndHonorTheCheckpoint() async throws {
+        var initial = WorkflowRecordingTests.terminal(.codex)
+        initial.panes.append(.init(tab: 1, tool: .shell, directory: "/tmp"))
+        var tool = initial
+        tool.activeTab = 1
+        tool.panes.removeFirst()
+        tool.panes[0].tool = .gemini
+        let w = RecordedWorkflow(name: "Tabs", displays: [screen], steps: [
+            .init(kind: .open, window: initial), .init(kind: .checkpoint, message: "Check the first window"),
+            .init(kind: .start, window: tool)
+        ])
+        var checks = DesktopReplay.Checks()
+        checks.supportsTabs = true
+        let plan = try DesktopReplay.prepare(w, on: [screen], checks: checks)
+        var sources = [String](), paused = false
+        let driver = driver { source in
+            sources.append(source)
+            switch sources.count {
+            case 1: return created(1)
+            case 2: return .init(string: "/dev/ttys002")
+            default: return .init(boolean: true)
+            }
+        }
+        try await driver.run(plan, validate: {}, progress: { _ in }, checkpoint: { text in
+            #expect(sources.count == 3)
+            #expect(text == "Check the first window")
+            paused = true
+        })
+        #expect(paused && sources.count == 4)
+        #expect(sources[3].contains("busy of t") && sources[3].contains("/dev/ttys002"))
+        #expect(!sources[3].contains("/dev/ttys001"))
+        checks.supportsTabs = false
+        let fallback = try DesktopReplay.prepare(w, on: [screen], checks: checks)
+        #expect(fallback.notices.count == 1)
+        #expect(fallback.actions[1].title == "Open Terminal 2")
+        #expect(fallback.actions.last?.title == "Run in Terminal 2 · Tab 1")
+    }
+
+    @Test func rewritesOnMissingDisplayAndListsOnlySelectedWindows() throws {
+        var copy = example.arrangement
+        copy.windows[1].selected = false
+        let other = WorkspaceDisplay(id: "external", name: "External", visible: CGRect(x: 10, y: 20, width: 1440, height: 900))
+        let plan = try DesktopReplay.prepare(copy, on: [other])
+        #expect(plan.actions.count == 2 && plan.notices.count == 1)
+        #expect(plan.actions[0].detail.contains("480 × 900 pt at (10, 20)"))
+        #expect(plan.actions[1].detail.contains("480 × 900 pt at (970, 20)"))
+        #expect(!plan.actions.contains(where: { $0.detail.contains("claude") }))
+    }
+}

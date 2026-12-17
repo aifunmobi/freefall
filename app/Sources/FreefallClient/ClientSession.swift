@@ -179,10 +179,11 @@ public final class ClientSession {
     }
     private var _generation = UUID()
     private var closed = false
+    private var localToolsPaused = false
     // Read on the microphone and executor queues too. Closing is permanent,
     // unlike Stop, which the next intentional request can resume.
     var accessValid: Bool {
-        !generationLock.withLock { closed } && (config.synthetic || config.access.permitsConnection())
+        !generationLock.withLock { closed || localToolsPaused } && (config.synthetic || config.access.permitsConnection())
     }
     private let generationLock = NSLock()
 
@@ -365,6 +366,52 @@ public final class ClientSession {
             self.send(EventType.drawEvent, e)
         }
         installCrashRelease()
+    }
+
+    /// A local workspace editor can contain paths and reviewed launch
+    /// commands. While either editor is open, stop sharing and reject all
+    /// inbound work. This is independent of the "see Freefall" preference.
+    /// No pending input or screenshot can be carried across the pause.
+    public func pauseForLocalTools() {
+        let pause = generationLock.withLock {
+            guard !closed && !localToolsPaused else { return false }
+            localToolsPaused = true
+            return true
+        }
+        guard pause else { return }
+        stopped = true
+        halt(nack: nil)
+        stopSpeaking()
+        stateTimer?.invalidate()
+        stateTimer = nil
+        blankTimer?.invalidate()
+        blankTimer = nil
+        captureID = UUID()
+        capturer?.stop()
+        if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
+        capturer = nil
+        capturing = false
+        lastScreenFrameAt = nil
+        captureLostAt = config.captureEnabled ? clock.now() : nil
+        frames.removeAll()
+        latest = nil
+        pendingElements = nil
+        lastTable = nil
+        tables = ElementTableStore<AXNode>()
+        lastFocus = nil
+        lastState = nil
+    }
+
+    public func resumeAfterLocalTools() {
+        let resume = generationLock.withLock {
+            guard !closed && localToolsPaused else { return false }
+            localToolsPaused = false
+            return true
+        }
+        guard resume, accessValid, brainVerified else { return }
+        // The next deliberate user request, never an old command, is what
+        // resumes input. Sharing gets a new capture and fresh element tables.
+        startSharing()
     }
 
     public func close() {
@@ -575,7 +622,7 @@ public final class ClientSession {
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
+                guard let self, self.connection.isOpen, self.accessValid, !self.capturing else { return }
                 self.capturer?.stop()
                 self.events.log("capture: retrying target app")
                 self.startCapture()

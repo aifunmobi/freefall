@@ -37,7 +37,10 @@ struct PopoverView: View {
             } else if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
-            if state.status == .connected {
+            if state.desktopOpen {
+                Text(state.desktopActivity ?? "Screen sharing paused · Local tools open")
+                    .font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 10)
+            } else if state.status == .connected {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
             if let offer = state.modelOffer {
@@ -66,6 +69,12 @@ struct PopoverView: View {
                 activity
             }
             Divider().overlay(P.hairline)
+            HStack(spacing: 14) {
+                Button { state.showDesktopTool(.workspaces) } label: { Label("Workspaces", systemImage: "rectangle.3.group") }
+                Button { state.showDesktopTool(.workflows) } label: { Label("Workflows", systemImage: "record.circle") }
+                Spacer()
+            }
+            .buttonStyle(LinkButton()).padding(.horizontal, 14).padding(.top, 10)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
         .frame(width: 360)

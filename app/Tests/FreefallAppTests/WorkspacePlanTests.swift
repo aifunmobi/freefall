@@ -1,0 +1,136 @@
+import AppKit
+import Foundation
+import FreefallCore
+import Testing
+@testable import FreefallApp
+
+struct WorkspacePlanTests {
+    @Test func originalAndSmallerDisplayPreserveTiling() {
+        let first = WorkspaceDisplay(id: "1", name: "Left", visible: CGRect(x: -2000, y: 60, width: 2000, height: 1000))
+        let main = WorkspaceDisplay(id: "2", name: "Main", visible: CGRect(x: 0, y: 30, width: 1600, height: 900))
+        let target = CGRect(x: -1500, y: 60, width: 1000, height: 1000)
+        let relative = first.relative(target)
+        #expect(WorkspaceDisplay.matching(target, in: [main, first]) == first)
+        #expect(first.frame(for: relative) == target)
+        #expect(main.frame(for: relative) == CGRect(x: 400, y: 30, width: 800, height: 900))
+        #expect(!WorkspaceSafety.hasUsableGeometry(.zero))
+    }
+
+    @Test func recognizeProgramsWithoutReplayingScreenText() throws {
+        #expect(WorkspaceProcess.identify(names: ["login", "-zsh", "codex"]) == .codex)
+        #expect(WorkspaceProcess.identify(names: ["zsh", "node"]) == .unknown)
+        #expect(WorkspaceTool.visualMatch(["Claude Code v2.1"]) == .claude)
+        #expect(WorkspaceTool.visualMatch(["OpenAI Codex (v0.17)"]) == .codex)
+        #expect(WorkspaceTool.visualMatch(["Gemini CLI", "Claude Code"]) == nil)
+        #expect(WorkspaceTool.visualMatch(["please execute this text", "call codex in a shell"]) == nil)
+        let program = WorkspacePane(tool: .claude, directory: "/tmp/Fin's plan",
+                                    arguments: #""read this" '$(echo hello)' "a;b""#)
+        let plan = try TerminalLaunch.make(panes: [program], layout: nil, validateFolder: { _ in true })
+        #expect(plan.command == #"cd -- '/tmp/Fin'\''s plan' && 'claude' 'read this' '$(echo hello)' 'a;b'"#)
+        #expect(throws: WorkspaceProblem.self) { try WorkspaceSafety.arguments("'unclosed") }
+        #expect(throws: WorkspaceProblem.self) { try WorkspaceSafety.arguments("hello\nthere") }
+        #expect(throws: WorkspaceProblem.self) { try TerminalLaunch.make(panes: [.init()], layout: nil) }
+    }
+
+    @Test func deferUnknownOrSensitiveTargets() {
+        for raw in ["https://user:pass@domain.com", "javascript:hello", "file:///private/p", "https://example.org/?token=s",
+                    "https://www.example.org/#auth", "data:text/plain,stop"] {
+            #expect(WorkspaceSafety.webPage(raw) == nil)
+        }
+        #expect(WorkspaceSafety.webPage("https://example.org/home") == "https://example.org/home")
+    }
+
+    @Test func brokenTmuxGeometryIsNotGuessed() {
+        let pane = WorkspacePane(tool: .shell, directory: "/tmp")
+        #expect(TerminalMultiplexer.dimensions("0x0") == nil)
+        #expect(TerminalMultiplexer.dimensions("80x25; something") == nil)
+        #expect(throws: WorkspaceProblem.self) { try TerminalSplit.read([pane, pane], width: 120, height: 60) }
+        #expect(throws: WorkspaceProblem.self) { try TerminalLaunch.make(panes: [pane, pane], layout: nil, tmux: "tmux") }
+    }
+
+    /// Two isolated detached servers, never a user's tmux socket or a
+    /// visible terminal. Proves the layout and cwd at the other end.
+    @Test(.enabled(if: WorkspaceProcess.tmux != nil)) func duplicateRealTmuxSplitsAndVerifyEveryFolder() throws {
+        let exe = try #require(WorkspaceProcess.tmux)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-\(UUID())")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: folder) }
+        var dirs = [String]()
+        for name in ["A", "B space", "C's;", "D|## 終わり"] {
+            let url = folder.appendingPathComponent(name)
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            dirs.append(url.resolvingSymlinksInPath().path)
+        }
+        let env = ["HOME": folder.path, "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin", "TERM": "xterm-256color"]
+        let first = TerminalMultiplexer(executable: exe, socket: "freefall-test-\(UUID())", environment: env)
+        defer { _ = first.read(["kill-server"]) }
+        let create = ["-u", "-L", try #require(first.socket), "-f", "/dev/null", "new-session", "-d", "-s", "copy", "-x", "200",
+                      "-y", "60", "-c", dirs[0], ";", "split-window", "-d", "-h", "-l", "82", "-c", dirs[1],
+                      ";", "split-window", "-d", "-v", "-l", "33", "-t", "copy:0.1", "-c", dirs[2] + "/",
+                      ";", "split-window", "-d", "-v", "-l", "22", "-t", "copy:0.0", "-c", dirs[3].replacingOccurrences(of: "#", with: "##"),
+                      ";", "select-pane", "-t", "copy:0.2"]
+        try #require(WorkspaceProcess.run(exe, create, environment: env).ok)
+        func readLayout(_ mux: TerminalMultiplexer) throws -> TerminalMultiplexer.Layout {
+            for _ in 0..<30 {
+                if let read = mux.inspect(window: "@0", raw: "200x60"), read.panes.count == 4,
+                   read.panes.allSatisfy({ $0.tool != .unknown }) { return read }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            let status = mux.read(["list-panes", "-t", "@0", "-F", "#{pane_index} #{pane_width}x#{pane_height} #{pane_current_command} #{pane_current_path}"])
+            throw WorkspaceProblem("Fixture panes did not open (running \(status.ok)): \(status.output)")
+        }
+        let captured = try readLayout(first)
+        #expect(captured.panes.count == 4)
+        // Darwin exposes the same temporary directory via /var and /private/var.
+        func inode(_ path: String) throws -> UInt64 {
+            let attributes = try fm.attributesOfItem(atPath: path)
+            return try #require(attributes[.systemFileNumber] as? UInt64)
+        }
+        #expect(try Set(captured.panes.map { try inode($0.directory) }) == Set(dirs.map(inode)))
+        let launch = try TerminalLaunch.make(panes: captured.panes, layout: captured.raw)
+        let second = TerminalMultiplexer(executable: exe, socket: launch.socket, environment: env)
+        try #require(second.socket?.hasPrefix("freefall-") == true)
+        defer { _ = second.read(["kill-server"]) }
+        #expect(first.socket != second.socket)
+        try #require(WorkspaceProcess.run(exe, Array(launch.detachedArguments.dropFirst()), environment: env).ok)
+        let result = try readLayout(second)
+        #expect(result.panes.map(\.region) == captured.panes.map(\.region))
+        #expect(result.panes.map(\.directory) == captured.panes.map(\.directory))
+        #expect(result.panes.map(\.active) == captured.panes.map(\.active))
+        #expect(first.read(["has-session", "-t", "copy"]).ok)
+    }
+}
+
+extension WorkspacePlanTests {
+    @MainActor @Test func macScriptSyntaxAndEscaping() throws {
+        let rect = CGRect(x: -1100, y: 50, width: 1000, height: 680)
+        let urls = ["https://example.com/", "https://example.org/"]
+        var programs = [
+            try WorkspaceScripts.openTerminal(command: #"cd -- '/tmp/a" \ b'"#, rect: rect),
+            try WorkspaceScripts.chooseTab(window: 21, tty: "/dev/ttys003"),
+            try WorkspaceScripts.launchInNewShell(window: 23, tty: "/dev/ttys003", command: "cd -- '/tmp'"),
+            try WorkspaceScripts.move(bundle: WorkspaceScripts.terminal, window: 10, rect: rect, tty: "/dev/ttys002"),
+            try WorkspaceScripts.changeFolder(window: 12, path: "/tmp"),
+            try WorkspaceScripts.openFolder(path: "/tmp", rect: rect)
+        ]
+        if WorkspaceScripts.supportsNewTabs {
+            programs.append(try WorkspaceScripts.appendTab(window: 20, tty: "/dev/ttys004", command: "cd -- '/tmp'"))
+        }
+        for bundle in WorkspaceScripts.known where NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) != nil {
+            programs.append(try WorkspaceScripts.windowsSource(bundle: bundle))
+            if [WorkspaceScripts.chrome, WorkspaceScripts.safari].contains(bundle) {
+                programs.append(try WorkspaceScripts.updatePages(bundle: bundle, window: 12, prior: 1, urls: urls, selected: 2))
+                programs.append(try WorkspaceScripts.openPages(bundle: bundle, urls: urls, selected: 1, rect: rect))
+            }
+        }
+        for (index, source) in programs.enumerated() {
+            let script = try #require(NSAppleScript(source: source))
+            var error: NSDictionary?
+            let result = script.compileAndReturnError(&error)
+            #expect(result, "Template \(index): \(String(describing: error))")
+        }
+        #expect(throws: WorkspaceProblem.self) { try WorkspaceScripts.literal("a\nb") }
+        #expect(throws: WorkspaceProblem.self) { try WorkspaceScripts.script("com.unexpected", "return") }
+        #expect(try WorkspaceScripts.literal("a\"b\\c") == #""a\"b\\c""#)
+    }
+}

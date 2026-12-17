@@ -1,0 +1,118 @@
+import Foundation
+import Testing
+@testable import FreefallApp
+
+struct WorkflowRecordingTests {
+    static let screen = WorkspaceDisplay(id: "1", name: "Display", visible: CGRect(x: 0, y: 25, width: 1800, height: 900))
+    static func terminal(_ tool: WorkspaceTool, _ folder: String = "/tmp", x: Double = 0, width: Double = 0.5) -> WorkspaceWindow {
+        WorkspaceWindow(app: "Terminal", bundle: WorkspaceScripts.terminal, kind: .terminal, display: screen.id,
+                        region: CGRect(x: x, y: 0, width: width, height: 1),
+                        panes: [.init(tool: tool, directory: folder, evidence: .process, active: true)])
+    }
+
+    private func observation(_ windows: [(String, WorkspaceWindow)]) -> ObservedDesktop {
+        ObservedDesktop(displays: [Self.screen], windows: windows.map { .init(key: $0.0, value: $0.1) })
+    }
+
+    @Test func recordThreeAgentsThenTileLikeTheDemonstration() throws {
+        let background = ("88/2", Self.terminal(.shell, "/Users/background"))
+        var recorder = WorkflowRecording(name: "Three terminals", baseline: observation([background]))
+        var desktop = [background]
+        let tools: [WorkspaceTool] = [.codex, .claude, .gemini]
+        for (i, tool) in tools.enumerated() {
+            let key = "12/\(i)"
+            let seconds = Double(i * 4)
+            desktop.append((key, Self.terminal(.shell)))
+            recorder.observe(observation(desktop), at: seconds)
+            desktop[i + 1].1 = Self.terminal(tool, "/tmp/Project \(i)")
+            recorder.observe(observation(desktop), at: seconds + 1)
+            recorder.observe(observation(desktop), at: seconds + 2)
+        }
+        for i in 0..<3 {
+            desktop[i + 1].1.region = CGRect(x: Double(i) / 3, y: 0, width: 0.7, height: 0.95)
+            recorder.observe(observation(desktop), at: 12 + Double(i))
+            desktop[i + 1].1.region = CGRect(x: Double(i) / 3, y: 0, width: 1.0 / 3, height: 1)
+            recorder.observe(observation(desktop), at: 12.5 + Double(i))
+        }
+        let workflow = recorder.workflow
+        #expect(workflow.steps.map(\.kind) == [.open, .start, .open, .start, .open, .start, .place, .place, .place])
+        let windows = workflow.arrangement.windows
+        #expect(windows.map { $0.panes[0].tool } == tools)
+        #expect(windows.map { $0.panes[0].directory } == ["/tmp/Project 0", "/tmp/Project 1", "/tmp/Project 2"])
+        #expect(windows.map { Self.screen.frame(for: $0.region).minX } == [0, 600, 1200])
+        #expect(Set(windows.map(\.id)).count == 3)
+        #expect(!String(decoding: try JSONEncoder().encode(workflow), as: UTF8.self).contains("background"))
+    }
+
+    @Test func preexistingWindowsAreCopiedOnlyWhenUsed() throws {
+        let before = observation([("a", Self.terminal(.shell)), ("b", Self.terminal(.codex))])
+        var recorder = WorkflowRecording(name: "Change folders", baseline: before)
+        for _ in 0..<8 { recorder.observe(before, at: 1) }
+        #expect(recorder.workflow.steps.isEmpty)
+        let after = observation([("a", Self.terminal(.shell, "/tmp/test")), ("b", Self.terminal(.codex))])
+        recorder.observe(after, at: 2)
+        #expect(recorder.workflow.steps.map(\.kind) == [.open, .start])
+        let first = try #require(recorder.workflow.steps.first?.window)
+        let next = try #require(recorder.workflow.steps.last?.window)
+        #expect(first.id == next.id && next.panes.first?.directory == "/tmp/test")
+        #expect(first.panes.first?.directory == "/tmp")
+        recorder.observe(observation([]), at: 3)
+        recorder.observe(after, at: 4)
+        #expect(recorder.workflow.steps.count == 2)
+        recorder.observe(observation([]), at: 5)
+        recorder.observe(observation([]), at: 6)
+        #expect(recorder.workflow.steps.last?.kind == .checkpoint)
+        recorder.observe(after, at: 7)
+        #expect(recorder.workflow.steps.last?.kind == .open)
+        #expect(recorder.workflow.steps.last?.window?.id != first.id)
+    }
+
+    @Test func appendAndReturnToTab() {
+        var recorder = WorkflowRecording(name: "Tabs", baseline: observation([]))
+        var terminal = Self.terminal(.claude)
+        recorder.observe(observation([("a", terminal)]), at: 0)
+        terminal.panes.append(.init(tab: 1, tool: .shell, directory: "/tmp"))
+        terminal.activeTab = 1
+        recorder.observe(observation([("a", terminal)]), at: 1)
+        terminal.panes[1].tool = .gemini
+        recorder.observe(observation([("a", terminal)]), at: 2)
+        terminal.activeTab = 0
+        recorder.observe(observation([("a", terminal)]), at: 3)
+        #expect(recorder.workflow.steps.map(\.kind) == [.open, .appendTab, .start, .chooseTab])
+        #expect(recorder.workflow.arrangement.windows[0].activeTab == 0)
+    }
+
+    @Test func anUnknownStartupCanResolveWithoutRunningAnExtraCommand() {
+        var recording = WorkflowRecording(name: "Slow launch", baseline: observation([]))
+        recording.observe(observation([("w", Self.terminal(.unknown))]), at: 1)
+        var known = Self.terminal(.gemini)
+        known.panes[0].evidence = .vision
+        recording.observe(observation([("w", known)]), at: 2)
+        recording.observe(observation([("w", Self.terminal(.unknown))]), at: 3)
+        #expect(recording.workflow.steps.count == 1)
+        #expect(recording.workflow.steps.first?.window?.panes.first?.tool == .gemini)
+    }
+
+    @Test func buttonTargetsRequireANameAndStableNonSensitiveIdentifier() {
+        var button = WorkflowButton(app: "Sample", bundle: "org.example.Sample", identifier: "showNavigator", name: "Show Navigator")
+        #expect(button.eligible)
+        for name in ["Allow", "Send", "Delete item", "Publish", "Save password", "Buy", "Run", "", "https://example.com"] {
+            button.name = name
+            #expect(!button.eligible)
+        }
+        button.name = "Inspector"
+        button.identifier = ""
+        #expect(!button.eligible)
+        button.identifier = "id"
+        button.bundle = "com.apple.systempreferences"
+        #expect(!button.eligible)
+    }
+
+    @Test func boundedAndOrderedCheckpoints() {
+        var recorder = WorkflowRecording(name: "Limit", baseline: observation([]))
+        for i in 0...500 { recorder.checkpoint("Step \(i)", at: Double(i)) }
+        #expect(recorder.full)
+        #expect(recorder.workflow.steps.count == WorkflowRecording.limit)
+        #expect(recorder.workflow.steps.last?.message == "Step \(WorkflowRecording.limit - 1)")
+    }
+}

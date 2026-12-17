@@ -11,6 +11,8 @@ extension SessionAccess.Capability {
         case .control: return "Computer control"
         case .inputMonitoring: return "Input Monitoring"
         case .memory: return "Task memory"
+        case .workspaces: return "Workspace snapshots"
+        case .workflows: return "Workflow recording"
         }
     }
 
@@ -22,6 +24,8 @@ extension SessionAccess.Capability {
         case .control: return "cursorarrow.click"
         case .inputMonitoring: return "keyboard"
         case .memory: return "brain"
+        case .workspaces: return "rectangle.3.group"
+        case .workflows: return "record.circle"
         }
     }
 
@@ -33,6 +37,8 @@ extension SessionAccess.Capability {
         case .control: return "Click, type and act on your behalf."
         case .inputMonitoring: return "Detect takeover and double Escape."
         case .memory: return "Save and share task context when enabled."
+        case .workspaces: return "Inspect and duplicate window layouts."
+        case .workflows: return "Observe and repeat steps you review."
         }
     }
 }
@@ -93,7 +99,7 @@ struct SessionAccessView: View {
                 Circle().fill(active ? P.landed : P.ink3).frame(width: 7, height: 7)
                 Text(status).font(T.label).foregroundStyle(P.ink2)
             }
-            Text("Session ends on disconnect or quit. \(expiry) Always lasts until you change it.")
+            Text("Session ends on disconnect, End session or quit. \(expiry) Always lasts until you change it.")
                 .font(T.callout).foregroundStyle(P.ink2).padding(.top, 9)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
@@ -119,13 +125,13 @@ struct SessionAccessView: View {
                         .accessibilityHint(capability.detail)
                         .accessibilityIdentifier("session.\(capability.rawValue)")
                     }
-                    .padding(.vertical, 11)
+                    .padding(.vertical, 8)
                 }
             }
             .padding(.horizontal, 15)
             .background(RoundedRectangle(cornerRadius: 12).fill(P.surface))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(P.hairline, lineWidth: 1))
-            .padding(.vertical, 16)
+            .padding(.vertical, 12)
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "info.circle").accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {

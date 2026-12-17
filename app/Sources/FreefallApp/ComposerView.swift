@@ -16,6 +16,7 @@ struct ComposerView: View {
     @ViewState private var hovering = false
 
     private var subtitle: String {
+        if state.desktopOpen { return state.desktopActivity ?? "Local only · Close Workspaces and Workflows to resume" }
         if let problem = state.accessProblem() { return problem.short + " · Review permissions" }
         if state.status == .connecting { return "Connecting…" }
         if state.listening { return "Listening · Press ⌘D to send" }
@@ -124,6 +125,8 @@ struct ComposerView: View {
                 Menu {
                     Button("Show all controls", action: showDetails)
                     Button("Session permissions…", action: state.showSessionPermissions)
+                    Button("Workspaces…") { state.showDesktopTool(.workspaces) }
+                    Button("Workflows…") { state.showDesktopTool(.workflows) }
                     Menu("Move command bar") {
                         ForEach(CommandBox.Position.allCases, id: \.self) { slot in
                             Button(slot.rawValue.capitalized) { reposition(slot) }
