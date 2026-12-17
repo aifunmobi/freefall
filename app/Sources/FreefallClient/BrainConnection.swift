@@ -9,28 +9,54 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
-    var task: URLSessionWebSocketTask?
-    lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-    public private(set) var isOpen = false
-    public private(set) var sentFrames = 0
-    public private(set) var sentEvents = 0
+
+    // The mic and screen can both send as the socket closes. Synchronize
+    // these with the URLSession callbacks, but never run a callback under lock.
+    private let lock = NSLock()
+    private var task: URLSessionWebSocketTask?
+    private var session: URLSession?
+    private var ended = false
+    private var opened = false
+    private var frames = 0
+    private var events = 0
+    public var isOpen: Bool { lock.withLock { opened } }
+    public var sentFrames: Int { lock.withLock { frames } }
+    public var sentEvents: Int { lock.withLock { events } }
 
     public init(url: URL) { self.url = url }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
-        t.maximumMessageSize = 16 << 20
-        task = t
-        t.resume()
-        receive()
+        let socket: URLSessionWebSocketTask? = lock.withLock {
+            guard !ended, task == nil else { return nil }
+            let transport = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+            let socket = transport.webSocketTask(with: url)
+            socket.maximumMessageSize = 16 << 20
+            session = transport
+            task = socket
+            return socket
+        }
+        guard let socket else { return }
+        socket.resume()
+        receive(socket)
     }
 
-    public func close() {
-        task?.cancel(with: .normalClosure, reason: nil)
-        // URLSession retains its delegate until it is invalidated. Each
-        // session uses a new BrainConnection, including permission changes.
-        session.invalidateAndCancel()
-        isOpen = false
+    public func close() { finish(nil) }
+
+    private func finish(_ why: String?) {
+        let socket: (URLSession, URLSessionWebSocketTask)? = lock.withLock {
+            guard !ended else { return nil }
+            ended = true
+            opened = false
+            defer { session = nil; task = nil }
+            guard let session, let task else { return nil }
+            return (session, task)
+        }
+        // Invalidating cancels the socket and breaks URLSession's strong
+        // reference to its delegate. A second error cannot notify twice.
+        guard let (transport, socketTask) = socket else { return }
+        if why == nil { socketTask.cancel(with: .normalClosure, reason: nil) }
+        transport.invalidateAndCancel()
+        if let why { DispatchQueue.main.async { self.onClose?(why) } }
     }
 
     /// Tests read outgoing events here (no socket needed).
@@ -38,53 +64,63 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func send(_ env: Envelope) {
         guard let text = try? env.encoded() else { return }
-        sentEvents += 1
-        sentTap?(env)
-        task?.send(.string(text)) { [weak self] err in
-            if let err { self?.closed("send failed: \(err.localizedDescription)") }
+        let accepted = lock.withLock {
+            guard !ended else { return false }
+            events += 1
+            return true
         }
+        guard accepted else { return }
+        sentTap?(env)
+        send(.string(text))
     }
 
     public func send(media: MediaFrame) {
-        sentFrames += 1
-        task?.send(.data(media.encoded())) { [weak self] err in
-            if let err { self?.closed("send failed: \(err.localizedDescription)") }
+        let accepted = lock.withLock {
+            guard !ended else { return false }
+            frames += 1
+            return true
+        }
+        if accepted { send(.data(media.encoded())) }
+    }
+
+    private func send(_ message: URLSessionWebSocketTask.Message) {
+        let socket = lock.withLock { task }
+        socket?.send(message) { [weak self] err in
+            if let err { self?.finish("send failed: \(err.localizedDescription)") }
         }
     }
 
-    func receive() {
-        task?.receive { [weak self] result in
-            guard let self else { return }
+    private func receive(_ socket: URLSessionWebSocketTask) {
+        socket.receive { [weak self] result in
+            guard let self, self.lock.withLock({ self.task === socket }) else { return }
             switch result {
             case .failure(let e):
-                self.closed(e.localizedDescription)
+                self.finish(e.localizedDescription)
             case .success(let msg):
                 if case .string(let s) = msg, let env = try? Envelope.decode(s) {
-                    DispatchQueue.main.async { self.onEvent?(env) }
+                    DispatchQueue.main.async { if self.isOpen { self.onEvent?(env) } }
                 } else if case .data(let d) = msg, let m = try? MediaFrame.decode(d) {
-                    DispatchQueue.main.async { self.onMedia?(m) }
+                    DispatchQueue.main.async { if self.isOpen { self.onMedia?(m) } }
                 }
-                self.receive()
+                self.receive(socket)
             }
         }
     }
 
-    func closed(_ why: String) {
-        guard isOpen || task != nil else { return }
-        isOpen = false
-        task = nil
-        DispatchQueue.main.async { self.onClose?(why) }
-    }
-
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        isOpen = true
-        DispatchQueue.main.async { self.onOpen?() }
+        let accepted = lock.withLock {
+            guard task === webSocketTask, !opened else { return false }
+            opened = true
+            return true
+        }
+        if accepted { DispatchQueue.main.async { if self.isOpen { self.onOpen?() } } }
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                            didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
     {
+        guard lock.withLock({ task === webSocketTask }) else { return }
         let r = reason.map { String(decoding: $0, as: UTF8.self) } ?? ""
-        closed("closed (\(closeCode.rawValue))\(r.isEmpty ? "" : ": " + r)")
+        finish("closed (\(closeCode.rawValue))\(r.isEmpty ? "" : ": " + r)")
     }
 }
