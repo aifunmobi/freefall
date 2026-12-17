@@ -204,3 +204,56 @@ extension WorkflowRecordingTests {
         #expect(throws: WorkspaceProblem.self) { try DesktopLibrary.Contents(workflows: [workflow]).validated() }
     }
 }
+
+extension WorkflowRecordingTests {
+    private var page: WorkspaceWindow {
+        WorkspaceWindow(app: "Safari", bundle: WorkspaceScripts.safari, kind: .safari, display: Self.screen.id,
+                        region: CGRect(x: 0, y: 0, width: 1, height: 1), tabs: ["https://example.org/", "https://example.com/"])
+    }
+
+    @Test func navigateThenAppendATabInTheSameCopy() throws {
+        var window = page
+        var recording = WorkflowRecording(name: "Read docs", baseline: observation([]))
+        recording.observe(observation([("web", window)]), at: 1)
+        window.activeTab = 1
+        window.tabs[1] = "https://example.com/docs"
+        recording.observe(observation([("web", window)]), at: 2)
+        window.tabs.append("https://example.org/help")
+        window.activeTab = 2
+        recording.observe(observation([("web", window)]), at: 3)
+        window.activeTab = 1
+        recording.observe(observation([("web", window)]), at: 4)
+        let plan = try DesktopReplay.prepare(recording.workflow, on: [Self.screen])
+        #expect(recording.workflow.steps.map(\.kind) == [.open, .pages, .pages, .pages])
+        try #require(plan.actions.count == 4)
+        #expect(plan.actions[1].title == "Navigate in Safari 1 · Tab 2")
+        #expect(plan.actions[1].detail == "From https://example.com/\nTo https://example.com/docs\nSelect tab 2")
+        #expect(plan.actions[2].detail.contains("https://example.org/help"))
+        #expect(plan.actions[3].detail == "Select tab 2")
+        #expect(recording.workflow.arrangement.windows.first?.tabs == window.tabs)
+    }
+
+    @Test func ambiguousChangesRemainManualAndDoNotBreakLaterReview() throws {
+        for style in 0...4 {
+            var window = page
+            var recording = WorkflowRecording(name: "Mixed", baseline: observation([]))
+            recording.observe(observation([("web", window)]), at: 1)
+            switch style {
+            case 0: window.tabs = ["https://example.com/new", "https://example.org/new"]
+            case 1: window.tabs.removeLast()
+            case 3: window.tabs.reverse()
+            case 2: window.tabs[1] = "https://example.com/news" // Background tab.
+            default:
+                window.hasSkippedTabs = true
+                window.tabs[0] = "https://example.org/docs"
+            }
+            recording.observe(observation([("web", window)]), at: 2)
+            window.tabs.append("https://example.com/help")
+            recording.observe(observation([("web", window)]), at: 6)
+            #expect(recording.workflow.steps.map(\.kind) == [.open, .checkpoint, .checkpoint])
+            let plan = try DesktopReplay.prepare(recording.workflow, on: [Self.screen])
+            #expect(plan.actions.count == 3)
+            #expect(plan.actions.dropFirst().allSatisfy { $0.bundle == nil })
+        }
+    }
+}

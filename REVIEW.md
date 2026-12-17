@@ -35,6 +35,7 @@ The severity reflects potential user impact. The examples below are regression c
 | Text visible in a pane is mistaken for a command. | [Apple Vision](https://developer.apple.com/documentation/vision/recognizing-text-in-images) matches only known program labels locally. The editor accepts explicit arguments. Resolve trusted program paths before execution. Shell quoting treats each argument as one literal value. **WorkspaceScannerTests** exercises OCR, active tabs and ambiguous matches. |
 | A folder ending in a semicolon is parsed as a tmux command boundary, or text becomes underscores when the GUI lacks a UTF-8 locale. | Disambiguate directory syntax and request UTF-8. **WorkspacePlanTests** duplicates four uneven panes between isolated tmux servers, compares actual directories, checks each tty and confirms the source survives. |
 | Passive observation picks up unused terminals or stores more than intended. | Filter app metadata to visible windows, ignore initial background windows until used, exclude unchecked items from saves, coalesce drags and turn uncertain actions into checkpoints. Optional recorded pauses store elapsed intervals, capped at 10 minutes. See **WorkflowRecordingTests**. |
+| After a page change the next tab append could no longer be matched, preventing review. | Show the old and new addresses for one eligible selected tab. Verify the copied window, number of tabs and prior address before navigating. Keep later page changes manual after an ambiguous change. Test redirect failures with simulated Apple Events and compile the Chrome and Safari templates in **WorkspacePlanTests**. |
 | A saved item is corrupted or another process changed it on disk. | Use an owner-only file, bounded decoding, link checks, a revision check and atomic replacement. Fail without overwriting an unreadable library. **DesktopLibraryTests** exercises malformed data and concurrent edits. |
 
 ### Limitations
@@ -79,7 +80,7 @@ These are proposals, in priority order. Each includes an observable way to decid
 |---|---|
 | Python | 5,107 passed, 44 skipped. 89.73% line coverage. The ten protocol checks also passed separately. Ruff and mypy passed across the configured targets. |
 | Rust | 328 test passes in debug and two in the release timing suite, including the test skipped by design in debug. These are executions across profiles. Windows and Linux were cross-checked from macOS. |
-| Swift | 804 passed and eight opt-in tests skipped in the default run. Six of those eight passed separately, as detailed below. The two remaining checks use the login Keychain or a live account. |
+| Swift | 807 passed and eight opt-in tests skipped in the default run. Six of those eight passed separately, as detailed below. The two remaining checks use the login Keychain or a live account. |
 | Mac packaging | The standalone app and the copy on a read-only disk image passed offline startup and a five-step demo. Provider disclosure blocked the first request until accepted in the test. Both loaded bundled Python 3.13.18. Signature integrity and the image checksum passed. The build is signed ad hoc and has no Apple notarization. Gatekeeper rejected the assessment as expected for this build. |
 
 The offline benchmark used the Python brain on Apple silicon with recorded speech, a simulated application and scripted provider delays. Nine recordings were replayed ten times each. No endpoint was early or missing within three seconds. The clean clips ended 520–540 ms after speech. A fan extended detection to 820 ms and a cough to 1,780 ms.
@@ -93,6 +94,8 @@ The offline benchmark used the Python brain on Apple silicon with recorded speec
 | Click | 6/6 | 800 ms | 3/3 | 404 ms |
 
 The still-screen runs used voice activity detection. The changing-screen runs used a simulated release 180 ms after speech, with the screen changing every 250 ms. Both configurations used a fixed seed and simulated transcription, planning and decision latency. The two columns exercise different settings. They do not isolate the effect of screen motion or measure a live model.
+
+The [hosted CI run for the first fork build](https://github.com/aifunmobi/freefall/actions/runs/50136602183) also passed the Windows client and desktop tests, Windows installer build and install check, Linux X11 and accessibility tests against two GTK windows, PipeWire build and Linux AppImage packaging. These jobs ran on GitHub-hosted machines. The later browser navigation change is specific to the Mac app.
 
 ### Mac desktop checks
 

@@ -172,6 +172,7 @@ struct WorkspaceSource: Sendable {
             result.tabs = metadata.paths
             result.activeTab = metadata.selected
             result.selected = true
+            result.hasSkippedTabs = metadata.excluded > 0
             if metadata.excluded > 0 { result.note = "Skipped \(metadata.excluded) ineligible tab(s)." }
         default:
             result.note = "Layout only. This app doesn’t support automatic duplication yet."

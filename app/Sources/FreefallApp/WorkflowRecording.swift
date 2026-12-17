@@ -129,6 +129,9 @@ struct WorkflowRecording {
     private var bindings: [String: UUID] = [:]
     private var front: String?
     private var knownUnsupported: Set<String> = []
+    /// Once a tab identity is uncertain, even a later append cannot safely
+    /// assume the prior URLs or number of tabs in this copied window.
+    private var manualPages: Set<UUID> = []
     private var missing: Set<String> = []
     private var lastMotionTime = -Double.infinity
     private var lastManualTime = -Double.infinity
@@ -293,10 +296,12 @@ struct WorkflowRecording {
         case .finder: append(.init(kind: .folder, window: after), at: time)
         case .document: checkpoint("The document in \(after.app) changed. Check the saved file before continuing.", at: time)
         case .safari, .chrome:
-            if after.tabs.starts(with: before.tabs) {
+            if !manualPages.contains(after.id),
+               after.tabs.starts(with: before.tabs) || WorkspaceNavigation(before: before, after: after) != nil {
                 append(.init(kind: .pages, window: after), at: time)
             } else {
-                checkpoint("The browser changed an existing page. Navigate in the copy and continue.", at: time)
+                manualPages.insert(after.id)
+                checkpoint("Check the tabs in the \(after.app) copy. Make this change manually before continuing.", at: time)
             }
         default: break
         }

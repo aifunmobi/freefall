@@ -37,7 +37,7 @@ FREEFALL_SIGNING=adhoc app/scripts/bundle.sh
 open app/build/Freefall.app
 ```
 
-Keep this build in the checkout so it can use the adjacent `.venv`. For a self-contained build with the Python runtime inside the app, run `make dmg dmg-check`. Find `Freefall.dmg` and `SHA256SUMS` in `dist/`. A local ad hoc build has no Apple notarization. Rebuilding may require granting macOS permissions again.
+Keep this build in the checkout so it can use the adjacent `.venv`. For a self-contained build with the Python runtime inside the app, run `make dmg dmg-check`. Find `Freefall.dmg` and `SHA256SUMS` in `dist/`. A local ad hoc build has no Apple notarization. Rebuilding may require granting macOS permissions again. This fork retains the upstream bundle identifier and local data paths. If you have another Freefall installed, quit it first and open the intended copy by path. Settings and local data can be shared between builds.
 
 **Try it privately.** Pick **See it work first** on the first page. This runs a scripted example with a gray frame, no key and no desktop input. A later **Dry-run** on your own screen can use real screen data. Check the provider disclosure before accepting.
 

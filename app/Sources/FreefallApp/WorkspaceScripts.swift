@@ -257,6 +257,30 @@ enum WorkspaceScripts {
         """)
     }
 
+    /// All navigation is confined to a tab in the fresh window. Reject a
+    /// redirect, concurrent edit or changed tab list before replacing a page.
+    static func navigate(bundle: String, window: Int, change: WorkspaceNavigation) throws -> String {
+        guard [safari, chrome].contains(bundle), window > 0 else {
+            throw WorkspaceProblem("No matching browser window is available.")
+        }
+        let index = change.index + 1
+        let check = bundle == chrome ? "if mode of w is not \"normal\" then error number -1728" : ""
+        let choose = bundle == chrome ? "set active tab index of w to \(index)" :
+            "set current tab of w to tab \(index) of w"
+        return try script(bundle, """
+        set w to window id \(window)
+        \(check)
+        if (count of tabs of w) is not \(change.count) then error number -1728
+        set t to tab \(index) of w
+        considering case
+          if (URL of t as text) is not \(try literal(change.from)) then error number -1728
+        end considering
+        set URL of t to \(try literal(change.to))
+        \(choose)
+        return (id of w) as text
+        """)
+    }
+
     static func updatePages(bundle: String, window: Int, prior: Int, urls: [String], selected: Int) throws -> String {
         guard [safari, chrome].contains(bundle), prior > 0, (0..<(prior + urls.count)).contains(selected),
               prior + urls.count <= 50, urls.allSatisfy({ WorkspaceSafety.webPage($0) == $0 }) else {

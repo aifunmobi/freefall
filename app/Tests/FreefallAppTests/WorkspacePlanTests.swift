@@ -168,6 +168,17 @@ extension WorkspacePlanTests {
             programs.append(metadata)
             programs.append(try WorkspaceScripts.focus(bundle: bundle, window: 71, tty: "/dev/ttys019"))
             if [WorkspaceScripts.chrome, WorkspaceScripts.safari].contains(bundle) {
+                let before = WorkspaceWindow(app: "Browser", bundle: bundle, kind: bundle == WorkspaceScripts.safari ? .safari : .chrome,
+                                             display: "one", region: rect, tabs: urls, activeTab: 1)
+                var after = before
+                after.tabs[1] = "https://example.org/docs"
+                let change = try #require(WorkspaceNavigation(before: before, after: after))
+                let navigation = try WorkspaceScripts.navigate(bundle: bundle, window: 712, change: change)
+                #expect(navigation.contains("window id 712") && navigation.contains("tab 2 of w"))
+                #expect(navigation.contains("count of tabs of w") && navigation.contains("considering case"))
+                #expect(navigation.contains(#"if (URL of t as text) is not "https://example.org/""#))
+                #expect(navigation.contains(#"set URL of t to "https://example.org/docs""#))
+                programs.append(navigation)
                 programs.append(try WorkspaceScripts.updatePages(bundle: bundle, window: 12, prior: 1, urls: urls, selected: 2))
                 programs.append(try WorkspaceScripts.openPages(bundle: bundle, urls: urls, selected: 1, rect: rect))
             }

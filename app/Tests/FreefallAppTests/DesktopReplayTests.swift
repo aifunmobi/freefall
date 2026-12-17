@@ -306,3 +306,41 @@ extension DesktopReplayTests {
         #expect(events.count == 9)
     }
 }
+
+extension DesktopReplayTests {
+    @Test func browserNavigationIsBoundToTheNewWindowAndFailsOnChangedState() async throws {
+        let initial = WorkspaceWindow(app: "Chrome", bundle: WorkspaceScripts.chrome, kind: .chrome,
+                                      display: screen.id, region: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                      tabs: ["https://example.org/first", "https://example.com/"])
+        var next = initial
+        next.tabs[0] = "https://example.org/second"
+        var last = next
+        last.activeTab = 1
+        let flow = RecordedWorkflow(name: "Browser", displays: [screen], steps: [
+            .init(kind: .open, window: initial), .init(kind: .pages, window: next), .init(kind: .pages, window: last)
+        ])
+        let plan = try DesktopReplay.prepare(flow, on: [screen])
+        try #require(plan.actions.count == 3)
+        var sources = [String]()
+        let browser = driver { script in
+            sources.append(script)
+            if sources.count == 1 { return .init(string: "845") }
+            // Simulate a redirect. The template raises before setting a URL.
+            throw WorkspaceProblem("Page has changed")
+        }
+        await #expect(throws: WorkspaceProblem.self) {
+            try await browser.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+        }
+        try #require(sources.count == 2)
+        let navigate = sources[1]
+        #expect(navigate.contains("window id 845") && navigate.contains("mode of w is not \"normal\""))
+        #expect(navigate.contains("count of tabs of w) is not 2"))
+        let check = try #require(navigate.range(of: #"if (URL of t as text) is not "https://example.org/first""#))
+        let set = try #require(navigate.range(of: #"set URL of t to "https://example.org/second""#))
+        #expect(check.upperBound < set.lowerBound)
+        #expect(!navigate.contains("make new window"))
+        var edited = flow
+        edited.steps[1].window?.tabs[0] = "https://example.org/second?private"
+        #expect(throws: WorkspaceProblem.self) { try DesktopReplay.prepare(edited, on: [screen]) }
+    }
+}

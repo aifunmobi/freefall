@@ -146,6 +146,7 @@ struct WorkspaceWindow: Identifiable, Equatable, Codable, Sendable {
     var selected = true
     var note: String = ""
     var sections: [WorkspaceSection]?
+    var hasSkippedTabs: Bool?
 
     var label: String {
         if kind == .terminal {
@@ -170,6 +171,32 @@ struct WorkspaceWindow: Identifiable, Equatable, Codable, Sendable {
                 a.tab == b.tab && a.directory == b.directory && a.tool == b.tool && a.program == b.program && a.arguments == b.arguments
                     && a.region == b.region && a.active == b.active
             }
+    }
+}
+
+/// A new URL in exactly one selected tab is unambiguous when the two
+/// observations include every tab. Never infer navigation from a tab
+/// deletion, reorder, change to a background tab or hidden private URL.
+struct WorkspaceNavigation: Equatable, Sendable {
+    let index: Int
+    let count: Int
+    let from: String
+    let to: String
+
+    init?(before: WorkspaceWindow, after: WorkspaceWindow) {
+        let tab = after.activeTab
+        guard before.id == after.id, before.kind == after.kind, before.bundle == after.bundle,
+              [.chrome, .safari].contains(before.kind),
+              before.hasSkippedTabs != true, after.hasSkippedTabs != true,
+              before.tabs.count == after.tabs.count, (1...50).contains(after.tabs.count),
+              after.tabs.indices.contains(tab), before.tabs[tab] != after.tabs[tab],
+              after.tabs.indices.allSatisfy({ $0 == tab || before.tabs[$0] == after.tabs[$0] }),
+              WorkspaceSafety.webPage(before.tabs[tab]) == before.tabs[tab],
+              WorkspaceSafety.webPage(after.tabs[tab]) == after.tabs[tab] else { return nil }
+        index = tab
+        count = after.tabs.count
+        from = before.tabs[tab]
+        to = after.tabs[tab]
     }
 }
 

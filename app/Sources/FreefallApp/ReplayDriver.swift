@@ -189,6 +189,10 @@ final class ReplayDriver {
                 let script = try WorkspaceScripts.openPages(bundle: target.bundle, urls: urls, selected: selected, rect: rect)
                 try record(target, id: send(script).stringValue)
                 try verify(target, rect)
+            case .navigate(let target, let change):
+                let w = try lookup(target)
+                let script = try WorkspaceScripts.navigate(bundle: target.bundle, window: w.id, change: change)
+                try expect(send(script), w)
             case .tabs(let target, let prior, let urls, let selected):
                 let w = try lookup(target)
                 let script = try WorkspaceScripts.updatePages(bundle: target.bundle, window: w.id, prior: prior, urls: urls, selected: selected)

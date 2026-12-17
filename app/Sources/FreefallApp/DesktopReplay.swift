@@ -42,6 +42,7 @@ enum ReplayAction: Equatable, Sendable {
     case folder(ReplayTarget, String)
     case browser(ReplayTarget, CGRect, [String], Int)
     case tabs(ReplayTarget, Int, [String], Int)
+    case navigate(ReplayTarget, WorkspaceNavigation)
     case button(WorkflowButton)
     case pause(Double)
     case checkpoint(String)
@@ -49,7 +50,8 @@ enum ReplayAction: Equatable, Sendable {
     var bundle: String? {
         switch self {
         case .terminal(let t, _, _), .appendTab(let t, _, _), .launch(let t, _, _), .selectTab(let t, _),
-             .focus(let t), .place(let t, _), .finder(let t, _, _), .document(let t, _, _), .folder(let t, _), .browser(let t, _, _, _), .tabs(let t, _, _, _):
+             .focus(let t), .place(let t, _), .finder(let t, _, _), .document(let t, _, _), .folder(let t, _),
+             .browser(let t, _, _, _), .tabs(let t, _, _, _), .navigate(let t, _):
             return t.bundle
         case .button(let button): return button.bundle
         default: return nil
@@ -65,6 +67,7 @@ enum ReplayAction: Equatable, Sendable {
         case .focus(let t): return "Bring \(t.label) to the front"
         case .place(let t, _): return "Move and resize \(t.label)"
         case .folder(let t, _): return "Change folder in \(t.label)"
+        case .navigate(let t, let change): return "Navigate in \(t.label) · Tab \(change.index + 1)"
         case .tabs(let t, _, _, _): return "Update \(t.label)"
         case .button(let button): return "Press “\(button.name)” in \(button.app)"
         case .pause(let duration): return "Wait \(duration.formatted()) seconds"
@@ -90,6 +93,8 @@ enum ReplayAction: Equatable, Sendable {
         case .folder(_, let path): return path
         case .browser(_, let r, let urls, let selected):
             return ([Self.location(r)] + urls + ["Select tab \(selected + 1)"]).joined(separator: "\n")
+        case .navigate(_, let change):
+            return "From \(change.from)\nTo \(change.to)\nSelect tab \(change.index + 1)"
         case .tabs(_, _, let urls, let selected): return (urls + ["Select tab \(selected + 1)"]).joined(separator: "\n")
         case .button(let button): return "Existing app · \(button.bundle)\nButton · \(button.identifier)"
         case .checkpoint(let message): return message
@@ -161,7 +166,7 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
         var windows: [UUID: ReplayTarget] = [:]
         var tabs: [UUID: [ReplayTarget]] = [:]
         var shells: [ReplayTarget: Set<Int>] = [:]
-        var pages: [ReplayTarget: [String]] = [:]
+        var pages: [ReplayTarget: WorkspaceWindow] = [:]
         var tabCount = 0, windowCount = 0
 
         func warn(_ text: String) {
@@ -266,7 +271,7 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
                 case .safari, .chrome:
                     try validatePages(w)
                     actions.append(.browser(target, try location(w), w.tabs, w.activeTab))
-                    pages[target] = w.tabs
+                    pages[target] = w
                 default: throw invalid
                 }
                 continue
@@ -301,10 +306,17 @@ struct DesktopReplay: Identifiable, Equatable, Sendable {
                 try validateFolder(w.page)
                 actions.append(.folder(target, w.page))
             case .pages:
-                guard let previous = pages[target], w.tabs.starts(with: previous) else { throw webError }
+                guard let previous = pages[target] else { throw webError }
                 try validatePages(w)
-                actions.append(.tabs(target, previous.count, Array(w.tabs.dropFirst(previous.count)), w.activeTab))
-                pages[target] = w.tabs
+                if w.tabs.starts(with: previous.tabs) {
+                    let prior = previous.tabs.count
+                    actions.append(.tabs(target, prior, Array(w.tabs.dropFirst(prior)), w.activeTab))
+                } else if let change = WorkspaceNavigation(before: previous, after: w) {
+                    actions.append(.navigate(target, change))
+                } else {
+                    throw WorkspaceProblem("The browser tabs no longer match. Change one selected tab at a time or make the step manual.")
+                }
+                pages[target] = w
             default: throw invalid
             }
         }
