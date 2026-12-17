@@ -46,13 +46,22 @@ struct ActionSpeedTests {
         config.actionSpeed = .balanced
         let session = ClientSession(config: config)
         defer { session.close() }
-        var completed: [(String, Double)] = []
-        session.events.commandDone = { [weak session] cmd, _ in completed.append((cmd.cmd_id, session?.clock.now() ?? 0)) }
+        #expect(session.simulation.clock === session.clock)
+        #expect(session.executor.clock === session.clock)
+        // The executor timestamps the action before handing it back to the
+        // main queue. UI callback latency must not count towards this interval.
+        var completed: [(String, Double?)] = []
+        session.events.commandDone = { cmd, result in
+            #expect(result.ok)
+            completed.append((cmd.cmd_id, result.postedAt))
+        }
         session.queue = ["a", "b"].map { WireCommand(cmdID: $0, line: "press \($0)", mode: "dry-run") }
         session.pump()
         for _ in 0..<200 where completed.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(completed.map(\.0) == ["a", "b"])
-        if completed.count == 2 { #expect(completed[1].1 - completed[0].1 >= 0.08) }
+        let posted = completed.compactMap { $0.1 }
+        try #require(posted.count == 2)
+        #expect(posted[1] - posted[0] >= ActionSpeed.balanced.interval)
     }
 
     @Test func confirmationTimeBelongsOnlyToItsApprovedCommand() {
