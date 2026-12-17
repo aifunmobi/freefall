@@ -9,7 +9,7 @@ import Testing
 /// test runner already has permission, is restricted to the fixture window.
 @MainActor @Suite(.serialized)
 struct DesktopFixtureTests {
-    static let enabled = ProcessInfo.processInfo.environment["FREEFALL_E2E_WORKSPACE"] == "1" && AXIsProcessTrusted()
+    nonisolated static let enabled = ProcessInfo.processInfo.environment["FREEFALL_E2E_WORKSPACE"] == "1" && AXIsProcessTrusted()
     static let identifier = "ai.freefall.fixture"
 
     @Test(.enabled(if: DesktopFixtureTests.enabled))
@@ -30,7 +30,12 @@ struct DesktopFixtureTests {
         var frame: CGRect?
         for _ in 0..<60 {
             try await Task.sleep(nanoseconds: 80_000_000)
-            if let value = rootNode.windows.first?.frame, value.width > 550 { frame = value; break }
+            // Wait through NSWindow's initial animation. The first AX
+            // frame can precede the WindowServer geometry by a few frames.
+            if let value = rootNode.windows.first?.frame, value.width > 550 {
+                if frame == value { break }
+                frame = value
+            }
         }
         let bounds = try #require(frame)
         let source = WorkspaceSource(id: 1, pid: pid, name: "FixtureApp", bundle: Self.identifier, frame: bounds)
@@ -57,7 +62,9 @@ struct DesktopFixtureTests {
             $0.owningApplication?.processID == pid && $0.owningApplication?.bundleIdentifier == Self.identifier
                 && "\(pid)/\($0.windowID)" == item.key
         })
-        let panes = parts.map { WorkspacePane(region: $0.region) }
+        let observed = try #require(item.value.sections)
+        #expect(observed.map(\.kind) == [.editor, .editor])
+        let panes = observed.map { WorkspacePane(region: $0.region) }
         let known = await WorkspaceVision.inspect(captured, pid: pid, panes: panes, selected: 0)
         #expect(known.map(\.tool) == [.codex, .claude])
         #expect(known.allSatisfy { $0.arguments.isEmpty && $0.directory.isEmpty })

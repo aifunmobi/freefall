@@ -83,11 +83,23 @@ final class ReplayDriver {
         guard reply.stringValue.flatMap(Int.init) == w.id else { throw windowMissing }
     }
 
-    private func preflight(_ plan: DesktopReplay) throws {
-        guard geometry() == plan.displays else { throw WorkspaceProblem("Displays changed. Review the new positions before running.") }
-        for program in plan.programs.sorted() where !executable(program) {
+    /// The user may leave a review open or pause at a checkpoint. Validate
+    /// the actual launch inputs again, including inactive tmux panes.
+    private func checkInputs(_ action: ReplayAction) throws {
+        for path in action.folders where !WorkspaceSafety.folderExists(path) {
+            throw WorkspaceProblem("A reviewed folder is no longer available. Check \(path) before running.")
+        }
+        if case .document(let target, _, let path) = action, !DesktopInspection.eligible(path, in: target.bundle) {
+            throw WorkspaceProblem("A saved document is unavailable or unsupported. Check \(path) before running.")
+        }
+        for program in action.programs where !executable(program) {
             throw WorkspaceProblem("Couldn’t verify \(program). Check the program’s location and permissions before starting.")
         }
+    }
+
+    private func preflight(_ plan: DesktopReplay) throws {
+        guard geometry() == plan.displays else { throw WorkspaceProblem("Displays changed. Review the new positions before running.") }
+        for action in plan.actions { try checkInputs(action) }
         for bundle in Set(plan.actions.compactMap(\.bundle)) {
             guard installed(bundle) else { throw WorkspaceProblem("Install \(bundle) or remove that step before running.") }
         }
@@ -117,6 +129,7 @@ final class ReplayDriver {
             try validate()
             guard geometry() == plan.displays else { throw WorkspaceProblem("The screen layout changed during the run.") }
             progress(index)
+            try checkInputs(action)
             switch action {
             case .terminal(let target, let rect, let launch):
                 let reply = try send(WorkspaceScripts.openTerminal(command: launch.command, rect: rect))

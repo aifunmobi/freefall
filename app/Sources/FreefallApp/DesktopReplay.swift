@@ -96,6 +96,14 @@ enum ReplayAction: Equatable, Sendable {
         }
     }
 
+    var folders: [String] {
+        switch self {
+        case .terminal(_, _, let plan), .launch(_, _, let plan), .appendTab(_, _, let plan): return plan.folders
+        case .finder(_, _, let path), .folder(_, let path): return [path]
+        default: return []
+        }
+    }
+
     var programs: [String] {
         switch self {
         case .terminal(_, _, let plan), .launch(_, _, let plan), .appendTab(_, _, let plan): return plan.programs

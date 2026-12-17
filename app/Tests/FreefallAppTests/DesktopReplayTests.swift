@@ -194,3 +194,47 @@ extension DesktopReplayTests {
         }
     }
 }
+
+extension DesktopReplayTests {
+    @Test func removingAPaneFolderAfterReviewBlocksEverything() async throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: directory) }
+        var workflow = example
+        var window = try #require(workflow.steps[2].window)
+        window.panes[0].region = CGRect(x: 0, y: 0, width: 0.49, height: 1)
+        window.panes.append(.init(region: CGRect(x: 0.5, y: 0, width: 0.5, height: 1),
+                                  tool: .shell, directory: directory.path))
+        window.layouts = [0: "100x24"]
+        workflow.steps[2].window = window
+        var checks = DesktopReplay.Checks()
+        checks.tmux = "/fake/bin/tmux"
+        let plan = try DesktopReplay.prepare(workflow, on: [screen], checks: checks)
+        #expect(plan.actions[2].folders == ["/tmp", directory.path])
+        try fm.removeItem(at: directory)
+        var count = 0
+        let run = driver { _ in count += 1; return created(count) }
+        await #expect(throws: WorkspaceProblem.self) {
+            try await run.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in })
+        }
+        #expect(count == 0)
+    }
+
+    @Test func revalidateProgramsAfterManualCheckpoint() async throws {
+        var workflow = example
+        workflow.steps.insert(.init(kind: .checkpoint, message: "Wait here"), at: 1)
+        var checks = DesktopReplay.Checks()
+        checks.resolve = { "/fake/bin/" + $0 }
+        let plan = try DesktopReplay.prepare(workflow, on: [screen], checks: checks)
+        var removed = false
+        var count = 0
+        let run = ReplayDriver(send: { _ in count += 1; return created(count) },
+                               pid: { _ in 123 }, installed: { _ in true }, geometry: { [screen] in [screen] },
+                               checkFrame: false, executable: { !removed || !$0.hasSuffix("/claude") }, delay: 0)
+        await #expect(throws: WorkspaceProblem.self) {
+            try await run.run(plan, validate: {}, progress: { _ in }, checkpoint: { _ in removed = true })
+        }
+        #expect(removed && count == 1)
+    }
+}

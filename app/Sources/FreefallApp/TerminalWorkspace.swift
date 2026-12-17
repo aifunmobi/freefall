@@ -262,6 +262,7 @@ struct TerminalLaunch: Equatable, Sendable {
     var details: [String]
     var detachedArguments: [String] = []
     var programs: [String] = []
+    var folders: [String] = []
 
     static func make(panes: [WorkspacePane], layout: String?, tmux: String? = WorkspaceProcess.tmux,
                      resolve: (String) -> String? = { $0 },
@@ -285,7 +286,7 @@ struct TerminalLaunch: Equatable, Sendable {
             commands.append(command)
             details.append("cd -- " + quote(path) + (command.isEmpty ? "" : " && " + command))
         }
-        if layout == nil, panes.count == 1 { return Self(command: details[0], details: details, programs: programs) }
+        if layout == nil, panes.count == 1 { return Self(command: details[0], details: details, programs: programs, folders: panes.map(\.directory)) }
         guard let tmux else { throw WorkspaceProblem("Install tmux to reproduce this split layout.") }
         guard let layout, let dimensions = TerminalMultiplexer.dimensions(layout) else {
             throw WorkspaceProblem("This split layout is incomplete. Capture it again before running.")
@@ -317,7 +318,7 @@ struct TerminalLaunch: Equatable, Sendable {
         let detached = prefix + steps.enumerated().flatMap { i, step in (i == 0 ? [] : [";"]) + step }
         let args = detached + [";", "attach-session", "-t", "copy"]
         return Self(command: args.map(quote).joined(separator: " "), socket: socket,
-                    details: details, detachedArguments: detached, programs: [tmux] + programs)
+                    details: details, detachedArguments: detached, programs: [tmux] + programs, folders: panes.map(\.directory))
     }
 }
 
