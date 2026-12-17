@@ -149,6 +149,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         display = fullDisplay
         let me = ProcessInfo.processInfo.processIdentifier
         let filter: SCContentFilter
+        let initialLayer = OwnWindows.drawLayer()
         switch plan {
         case .targetApp:
             // Bind to this process instance (pid + start time) for the whole
@@ -165,23 +166,35 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
-            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
-            followDrawLayer(scDisplay)
+            filter = Self.displayFilter(scDisplay, content: content, layer: initialLayer, includeOwn: options.includeOwnWindows, me: me)
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
         let s = SCStream(filter: filter, configuration: configuration(for: display), delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
+        // The first callback can arrive before startCapture returns. Do not
+        // use it until the stream, current filter and observer agree.
+        queue.sync { starting = true }
         try await s.startCapture()
-        stream = s
-        lastRegionCheck = clock.now()
-        queue.async { [self] in
+        let installed = queue.sync {
+            guard !stopped else { return false }
+            stream = s
             snapshotFilter = filter
-            lastCallback = clock.now()
-            if !stopped { startWatchdog() }
+            lastRegionCheck = clock.now()
+            lastCallback = lastRegionCheck
+            if plan == .display {
+                followDrawLayer(scDisplay)
+                if OwnWindows.drawLayer() != initialLayer { drawLayerChanged() }
+            }
+            starting = false
+            startWatchdog()
+            return true
         }
-        if stopped { stop() }  // stop() raced the asynchronous start
+        if !installed {
+            try? await s.stopCapture()
+            throw Self.stoppedError
+        }
     }
 
     static let stoppedError = NSError(domain: "Freefall", code: 3, userInfo: [NSLocalizedDescriptionKey: "capture stopped"])
@@ -364,6 +377,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // only frames captured after the switch (and of the new size) are
         // used, so no frame is masked or mapped with the other geometry.
         regionPending = true
+        filterGeneration &+= 1  // Older snapshots may have the same size but another origin.
         s.updateConfiguration(configuration(for: next)) { [weak self] error in
             guard let self else { return }
             let applied = mach_absolute_time()
@@ -416,8 +430,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The whole display, with Freefall's own windows left out except the
     /// drawing layer while the model may see its drawings (OwnWindowFilter).
-    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
-        let layer = OwnWindows.drawLayer()
+    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, layer: (ids: [UInt32], visible: Bool),
+                              includeOwn: Bool, me: pid_t) -> SCContentFilter {
         let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
         switch choice {
         case .excludeApp(let except):
@@ -429,39 +443,75 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    var drawObserver: NSObjectProtocol?
+    // Owned by the capture queue, including stream installation and teardown.
+    private var drawObserver: NSObjectProtocol?
+    private var starting = false
+    private(set) var drawFilterPending = false
+    var refreshDrawFilter: (() async throws -> SCContentFilter)?
 
-    /// The drawing panels were rebuilt or the user hid or showed them to the
-    /// model: rebuild the filter of a running full-display capture.
     func followDrawLayer(_ d: SCDisplay) {
-        guard drawObserver == nil else { return }
+        guard drawObserver == nil, let s = stream else { return }
         let includeOwn = options.includeOwnWindows
+        refreshDrawFilter = { [weak self] in
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard self?.stopped == false else { throw Self.stoppedError }
+            let filter = Self.displayFilter(d, content: content, layer: OwnWindows.drawLayer(),
+                                            includeOwn: includeOwn, me: ProcessInfo.processInfo.processIdentifier)
+            try await s.updateContentFilter(filter)
+            return filter
+        }
         drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
-                                                              queue: .main) { [weak self] _ in
-            guard let self, let s = self.stream else { return }
-            Task {
-                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                else { return }
-                let me = ProcessInfo.processInfo.processIdentifier
-                let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
-                try? await s.updateContentFilter(filter)
-                self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
+                                                              queue: nil) { [weak self] _ in
+            self?.queue.async { [weak self] in self?.drawLayerChanged() }
+        }
+    }
+
+    /// Serialize filter changes. A second change invalidates any outstanding
+    /// screenshot and schedules one more refresh after the current one. Neither
+    /// the stream nor the watchdog can send pixels under the previous policy.
+    func drawLayerChanged() {
+        guard let refresh = refreshDrawFilter, !stopped else { return }
+        filterGeneration &+= 1
+        guard !drawFilterPending else { return }
+        drawFilterPending = true
+        let generation = filterGeneration
+        Task { [weak self] in
+            let filter = try? await refresh()
+            let applied = mach_absolute_time()
+            guard let self else { return }
+            self.queue.sync {
+                guard !self.stopped else { return }
+                self.drawFilterPending = false
+                guard self.filterGeneration == generation else { return self.drawLayerChanged() }
+                guard let filter else {
+                    self.stop()
+                    self.onError?("capture stopped: could not apply drawing visibility")
+                    return
+                }
+                self.snapshotFilter = filter
+                self.regionSince = applied
+                self.gate.reset()
             }
         }
     }
 
     public func stop() {
-        if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
-        stopLock.lock()
-        _stopped = true
-        stopLock.unlock()
+        let first = stopLock.withLock {
+            guard !_stopped else { return false }
+            _stopped = true
+            return true
+        }
+        guard first else { return }
         queue.async { [self] in
+            if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
             watchdog?.cancel()
             watchdog = nil
+            refreshDrawFilter = nil
+            snapshotFilter = nil
+            let s = stream
+            stream = nil
+            Task { try? await s?.stopCapture() }
         }
-        let s = stream
-        stream = nil
-        Task { try? await s?.stopCapture() }
     }
 
     /// The target process instance this capture is bound to (nil without a target app).
@@ -514,7 +564,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onError?("capture stopped: \(error.localizedDescription)")
+        guard !stopped else { return }
+        stop()
+        let cause = error as NSError
+        onError?("capture stopped: \(cause.domain) (\(cause.code))")
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -554,7 +607,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// frame: same geometry check, Private-mode binding and password mask.
     /// New pixels, never an old frame with a new time. Runs on the capture queue.
     func quietTick() {
-        guard !stopped, !snapshotPending, !regionPending else { return }
+        guard !stopped, !starting, !drawFilterPending, !snapshotPending, !regionPending else { return }
         let asked = clock.now()
         guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
         snapshotPending = true
@@ -583,6 +636,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
+        guard !stopped, !starting, !drawFilterPending else { return }
         refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }

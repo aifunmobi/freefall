@@ -1,5 +1,6 @@
 import CoreVideo
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
@@ -78,6 +79,52 @@ import Testing
         box.pending?(pb)
         drain(c)
         #expect(box.frames.isEmpty && !c.snapshotPending)
+    }
+
+    @Test func drawingVisibilityReplacesTheFilterAndDiscardsOlderPixels() async throws {
+        let (c, box) = try capturer(quiet: 1.5, answer: false)
+        let pb = try SecureFieldMaskTests.white()
+        let first = SCContentFilter()
+        let second = SCContentFilter()
+        var calls = 0
+        c.refreshDrawFilter = {
+            calls += 1
+            return calls == 1 ? first : second
+        }
+        c.queue.sync {
+            c.quietTick()
+            c.drawLayerChanged()
+            c.drawLayerChanged()
+            c.drawLayerChanged()
+            box.pending?(pb) // Earlier request completes under the new setting.
+            c.process(pb, status: nil, displayTime: nil, captured: nil)
+            #expect(c.framesSeen == 0 && c.drawFilterPending)
+        }
+        for _ in 0..<200 where c.queue.sync(execute: { c.drawFilterPending }) {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        c.queue.sync {
+            #expect(calls == 2 && c.snapshotFilter === second && !c.drawFilterPending)
+            #expect(box.frames.isEmpty && !c.snapshotPending)
+            c.process(pb, status: nil, displayTime: 1, captured: nil) // Pre-change stream callback
+            #expect(box.frames.isEmpty)
+            c.quietTick()
+            box.pending?(pb)
+        }
+        drain(c)
+        #expect(box.frames.count == 1)
+    }
+
+    @Test func aFailedFilterUpdateStopsInsteadOfReusingPreviousVisibility() async throws {
+        let (c, box) = try capturer(quiet: 1.5)
+        var errors: [String] = []
+        c.onError = { errors.append($0) }
+        c.refreshDrawFilter = { throw ScreenCapturer.stoppedError }
+        c.queue.sync { c.drawLayerChanged() }
+        for _ in 0..<200 where !c.stopped { try await Task.sleep(nanoseconds: 5_000_000) }
+        c.queue.sync { c.quietTick() }
+        #expect(c.stopped && box.asked == 0 && box.frames.isEmpty)
+        #expect(errors.count == 1 && errors.first?.contains("capture stopped") == true)
     }
 
     @Test func theSnapshotGoesThroughTheSameMaskAndHolds() throws {

@@ -60,6 +60,28 @@ import Testing
         #expect(m.state("whisper:small") == .failed("The downloaded file vocab.txt is not the expected one. Try again."))
     }
 
+    @Test func cancellingBeforeLaunchNeverStartsTheTool() async throws {
+        let marker = dir.appendingPathComponent("started")
+        let m = try models("touch '\(marker.path)'; echo ready")
+        m.launchQueue.suspend()
+        var picked = false
+        m.install("whisper:turbo") { picked = true }
+        m.cancel()
+        m.launchQueue.resume()
+        m.launchQueue.sync {}
+        #expect(m.working == nil && !picked)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(m.state("whisper:turbo") == .missing)
+    }
+
+    @Test func lastLineWithoutNewlineIsDelivered() async throws {
+        let m = try models("printf ready")
+        var picked = false
+        m.install("whisper:small") { picked = true }
+        await wait(m) { m.working == nil }
+        #expect(picked && m.state("whisper:small") == .ready)
+    }
+
     @Test func cancelStopsTheToolAndTheModelIsMissing() async throws {
         let m = try models(#"echo "progress 0.1"; exec sleep 30"#)
         var picked = false

@@ -340,7 +340,9 @@ public enum DrawParser {
             }
         }
         switch shape {
-        case .box, .highlight, .ellipse, .erase where n == 4:
+        case .erase where n == 0:
+            break  // Erase by ID, with no rectangle.
+        case .box, .highlight, .ellipse, .erase:
             let (x, y, bw, bh) = (nums[0], nums[1], nums[2], nums[3])
             if !inBounds(x, y) { throw Failure.bad("\(verb) corner \(x),\(y) outside screenshot") }
             if bw <= 0 || bh <= 0 { throw Failure.bad("\(verb) needs positive W H") }

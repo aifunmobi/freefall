@@ -162,6 +162,8 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    private var captureID = UUID()
+    private var captureLostAt: Double?
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
@@ -185,7 +187,7 @@ public final class ClientSession {
     private let generationLock = NSLock()
 
     func backend(for command: WireCommand) -> Executor? {
-        guard !stopped, accessValid else { return nil }
+        guard !stopped, accessValid, captureLostAt == nil, capturer?.stopped != true else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -464,33 +466,64 @@ public final class ClientSession {
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
     func newCapturer() -> ScreenCapturer {
+        let id = UUID()
+        captureID = id
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async {
-                self?.noteScreenFrame()
-                self?.sendFrame(f)
+                guard let self, self.captureID == id, self.capturer?.stopped == false, self.accessValid else { return }
+                self.noteScreenFrame()
+                self.sendFrame(f)
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
+        c.onLog = { [weak self] m in
+            DispatchQueue.main.async { if self?.captureID == id { self?.events.log(m) } }
+        }
+        c.onHold = { [weak self] why, since in
+            DispatchQueue.main.async {
+                guard let self, self.captureID == id, self.capturer?.stopped == false, self.accessValid else { return }
+                self.heldFrames(why, since: since)
+            }
+        }
+        c.onError = { [weak self, weak c] e in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c, self.accessValid else { return }
+                self.events.log(e)
+                if c.stopped {
+                    self.captureStopped()
+                } else if e == ScreenCapturer.needsAccessibility {
+                    self.overlay?.model.showError("Allow Accessibility to share the screen")
+                    self.events.error(ErrorEvent(code: "accessibility", message: e))
+                }
+            }
+        }
         return c
+    }
+
+    /// Losing a live stream invalidates all coordinates and AX results. Send
+    /// a hold until a replacement has a frame, even if the socket stayed up.
+    func captureStopped() {
+        capturing = false
+        guard captureLostAt == nil else { return }
+        captureLostAt = clock.now()
+        userStop()
+        if live != nil { stopLive() }
+        lastScreenFrameAt = nil
+        frames.removeAll()
+        latest = nil
+        pendingElements = nil
+        lastTable = nil
+        tables = ElementTableStore<AXNode>()
+        lastFocus = nil
+        publishState(force: true)
+        let message = config.isPrivate ? "Capture stopped. Reopen the shared app." : "Screen capture stopped. Reconnect to resume."
+        overlay?.model.showError(message)
+        events.error(ErrorEvent(code: "capture_stopped", message: message))
     }
 
     func startCapture() {
         guard accessValid, config.captureEnabled else { return }
         let c = newCapturer()
-        c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onHold = { [weak self] why, since in
-            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
-        }
-        c.onError = { [weak self] e in
-            DispatchQueue.main.async {
-                self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
-                if e == ScreenCapturer.needsAccessibility {
-                    self?.overlay?.model.showError("Allow Accessibility to share the screen")
-                    self?.events.error(ErrorEvent(code: "accessibility", message: e))
-                }
-            }
-        }
         capturer = c
         capturing = true
         Task {
@@ -742,12 +775,14 @@ public final class ClientSession {
     }
 
     func answerAX(_ q: AXQuery) {
-        guard accessValid, !config.synthetic else { return }
+        guard accessValid, !config.synthetic, captureLostAt == nil, capturer?.stopped != true else { return }
+        let id = captureID
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
+        if config.isPrivate && bound == nil { return }
         let mapping = latest
         let t0 = Date()
         axWork.async { [weak self] in
@@ -756,7 +791,7 @@ public final class ClientSession {
             let (name, els) = AXSearch.elements(of: app, mapping: mapping)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.captureID == id, self.captureLostAt == nil, self.accessValid else { return }
                 self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
                                                           frame: mapping.map { [$0.shotW, $0.shotH] }))
                 self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
@@ -802,7 +837,10 @@ public final class ClientSession {
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
-        if framesHeld != nil { heldFrames(nil, since: 0) }
+        if framesHeld != nil || captureLostAt != nil {
+            captureLostAt = nil
+            heldFrames(nil, since: 0)
+        }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -837,6 +875,7 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
+        let id = captureID
         axWork.async { [weak self] in
             guard self?.accessValid == true else { return }
             let t0 = Date()
@@ -848,7 +887,9 @@ public final class ClientSession {
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                if self.captureID == id, self.captureLostAt == nil, self.accessValid {
+                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                }
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -934,6 +975,16 @@ public final class ClientSession {
 
     func publishState(force: Bool = false) {
         guard mayTalk, !config.synthetic else { return }
+        if let since = captureLostAt {
+            var state = ClientState(held: executor.held.names, frontmostApp: nil, pointerX: 0, pointerY: 0)
+            state.frames_held = "screen capture stopped"
+            state.frames_held_since = since
+            if state != lastState {
+                lastState = state
+                send(EventType.clientState, state)
+            }
+            return
+        }
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
@@ -951,13 +1002,16 @@ public final class ClientSession {
             readingFocus = true
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
             let after = lastRanCmd
+            let id = captureID
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard self?.accessValid == true else { return }
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
+                    guard let self else { return }
+                    self.readingFocus = false
+                    guard self.captureID == id, self.captureLostAt == nil, self.accessValid else { return }
+                    self.lastFocus = f
+                    self.lastFocusAfter = after
                 }
             }
         }

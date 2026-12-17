@@ -7,13 +7,16 @@ import SwiftUI
 /// check, download or remove them, one at a time, and follows its output.
 /// The states live in `SpeechInstall` (FreefallCore), which is tested.
 /// Used by Settings > Voice and by the Voice step of onboarding.
-final class SpeechModels: ObservableObject {
+@MainActor final class SpeechModels: ObservableObject {
     @Published private(set) var flow = SpeechInstall()
     @Published var available = true
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
     private var process: Process?
+    private var pendingLaunch: DispatchWorkItem?
+    // Serialize launch and termination. Reading stdout must never block cancellation.
+    let launchQueue = DispatchQueue(label: "freefall.speech-model.launch", qos: .utility)
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -66,7 +69,11 @@ final class SpeechModels: ObservableObject {
     }
 
     func cancel() {
-        process?.terminate()
+        pendingLaunch?.cancel()
+        pendingLaunch = nil
+        if let p = process {
+            launchQueue.async { if p.isRunning { p.terminate() } }
+        }
         process = nil
         removing = nil
         flow.cancel()
@@ -87,29 +94,35 @@ final class SpeechModels: ObservableObject {
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
         process = p
-        func onMain(_ f: @escaping () -> Void) {
-            DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
+        let finish: (Bool) -> Void = { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self, self.process === p else { return }
+                self.process = nil
+                self.pendingLaunch = nil
+                end(ok)
+            }
         }
-        DispatchQueue.global().async {
-            var ok = false
-            if (try? p.run()) != nil {
+        let receive: (String) -> Void = { [weak self] text in
+            DispatchQueue.main.async { if self?.process === p { line(text) } }
+        }
+        let launch = DispatchWorkItem {
+            do { try p.run() } catch { return finish(false) }
+            DispatchQueue.global(qos: .utility).async {
                 var buffer = Data()
                 while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
                     buffer.append(d)
                     while let nl = buffer.firstIndex(of: 10) {
-                        let text = String(decoding: buffer[..<nl], as: UTF8.self)
+                        receive(String(decoding: buffer[..<nl], as: UTF8.self))
                         buffer.removeSubrange(...nl)
-                        onMain { line(text) }
                     }
                 }
+                if !buffer.isEmpty { receive(String(decoding: buffer, as: UTF8.self)) }
                 p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            }
-            onMain { [weak self] in
-                self?.process = nil
-                end(ok)
+                finish(p.terminationStatus == 0)
             }
         }
+        pendingLaunch = launch
+        launchQueue.async(execute: launch)
     }
 }
 

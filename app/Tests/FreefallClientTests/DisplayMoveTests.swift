@@ -32,7 +32,8 @@ import Testing
         options.targetApp = String(getpid())
         options.cropToTarget = false
         let c = ScreenCapturer(options: options, clock: SessionClock()) { box.frames.append($0) }
-        c.bound = try #require(ProcessIdentity.of(getpid()))
+        let identity: ProcessIdentity = try #require(ProcessIdentity.of(getpid()))
+        c.bound = identity
         c.display = Self.first
         c.fullDisplay = Self.first
         c.secureFields = { _ in .mask([]) }
