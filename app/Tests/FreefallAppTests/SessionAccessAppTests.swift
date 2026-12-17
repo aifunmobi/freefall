@@ -74,6 +74,61 @@ struct SessionAccessAppTests {
         }
     }
 
+    @Test func idleVoiceAndActiveMenusFollowTheActualSession() throws {
+        _ = NSApplication.shared
+        try withApp { state, mic in
+            let client = attach(state)
+            let app = AppDelegate(state: state)
+            let idle = app.statusMenu()
+            #expect(idle.item(withTitle: "Start Live voice")?.isEnabled == true)
+            #expect(idle.item(withTitle: "Stop task")?.isEnabled == false)
+            #expect(idle.item(withTitle: "End session")?.isEnabled == true)
+            #expect(idle.item(withTitle: "Session permissions…")?.isEnabled == true)
+            app.startVoice()
+            let talking = app.statusMenu()
+            #expect(state.live && mic.starts == 1)
+            #expect(talking.item(withTitle: "Start Live voice") == nil)
+            #expect(talking.item(withTitle: "Stop Live voice")?.isEnabled == true)
+            #expect(talking.item(withTitle: "Stop task and hide")?.isEnabled == true)
+            app.stopVoice()
+            #expect(!state.live && mic.stops == 1 && state.session === client && !client.stopped)
+            app.endSession()
+            #expect(state.session == nil && client.stopped)
+            var access = state.sessionAccess
+            access.set(.microphone, to: .off)
+            state.applySessionAccess(access)
+            #expect(app.statusMenu().item(withTitle: "Start Live voice")?.isEnabled == false)
+            app.startVoice()
+            #expect(!state.live && mic.starts == 1)
+        }
+    }
+
+    @Test func activeTaskKeepsASecondTypedDraftUntilExplicitResubmission() throws {
+        try withApp { state, _ in
+            let client = attach(state)
+            state.tasks = [TaskRecord(id: "1", title: "Current", state: "active", started: Date(), mode: "background")]
+            state.draft = "Follow up"
+            state.ask(state.draft)
+            #expect(state.draft == "Follow up" && client.connection.sentEvents == 0 && state.pendingText.isEmpty)
+            state.tasks[0].state = "done"
+            #expect(client.connection.sentEvents == 0)
+            state.ask(state.draft)
+            #expect(state.draft.isEmpty && client.connection.sentEvents == 1)
+        }
+    }
+
+    @Test func startingLiveNeverSubmitsAnUnfinishedPushToTalk() throws {
+        try withApp { state, mic in
+            let client = attach(state)
+            state.startListening()
+            #expect(state.listening && !state.canStartLive && mic.starts == 1)
+            state.setLive(true)
+            #expect(state.listening && !state.live && mic.stops == 0 && client.connection.sentEvents == 0)
+            state.stop()
+            #expect(!state.listening && mic.stops == 1)
+        }
+    }
+
     @Test func microphoneOffStillAllowsTextAndDoesNotRequestVoiceDisclosure() throws {
         try withApp { state, mic in
             var selection = state.sessionAccess

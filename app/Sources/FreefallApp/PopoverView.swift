@@ -262,7 +262,7 @@ struct PopoverView: View {
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .disabled(!state.microphoneAllowed)
+                .disabled(!state.live && (!state.microphoneAllowed || state.listening))
                 .accessibilityLabel("Live mode")
         }
     }

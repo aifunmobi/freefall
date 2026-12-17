@@ -801,6 +801,14 @@ final class AppState: ObservableObject {
     // MARK: - Session permissions
 
     var sessionOpen: Bool { status == .connected || status == .connecting }
+    var canStopTask: Bool {
+        microphoneOpen || live || current != nil || menuBarActivity.isActive || status == .connecting
+            || waitingForTalk || !pendingText.isEmpty || session?.inputUnfinished == true || overlay.model.confirm != nil
+    }
+    var canStartLive: Bool {
+        onboarded && !firstLook && !live && !listening && !waitingForTalk && pendingText.isEmpty
+            && microphoneAllowed && !voiceKeptLocal && !voiceStaysLocal
+    }
     var microphoneAllowed: Bool { sessionAccess.permitsConnection() && sessionAccess.allows(.microphone) }
     var memoryAllowed: Bool { companion.memoryEnabled && sessionAccess.allows(.memory) }
     var controlAllowed: Bool { sessionAccess.limiting(.background) == .background }
@@ -1260,6 +1268,12 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if status == .connected, current != nil || session?.inputUnfinished == true {
+            // input.text.append would be refused as busy. Leave the draft
+            // visible for an explicit retry, never replay it automatically.
+            showProblem("Finish or stop the current task before sending another request.")
+            return
+        }
         if waitingForTalk {
             notify(CompanionNotice(short: "Voice request is waiting",
                                    full: "Wait for your voice request to connect or press Stop before sending this one."), state: .error)
@@ -1605,6 +1619,10 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if listening {
+            overlay.model.showError("Send or stop your voice request first")
+            return
+        }
         if waitingForTalk || !pendingText.isEmpty {
             overlay.model.showError("Another request is connecting")
             return
@@ -1629,7 +1647,6 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        if listening { stopListening() }
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {

@@ -15,11 +15,6 @@ struct ComposerView: View {
     @FocusState private var focused: Bool
     @ViewState private var hovering = false
 
-    private var active: Bool {
-        state.microphoneOpen || state.live || state.current != nil || state.menuBarActivity.isActive
-            || state.status == .connecting || !state.pendingText.isEmpty
-    }
-
     private var subtitle: String {
         if let problem = state.accessProblem() { return problem.short + " · Review permissions" }
         if state.status == .connecting { return "Connecting…" }
@@ -27,6 +22,7 @@ struct ComposerView: View {
         if state.liveMuted { return "Mic muted · " + state.menuBarTitle }
         if state.live { return "Live · " + state.menuBarTitle }
         if state.label == .waiting { return "Waiting for your confirmation" }
+        if state.current != nil && canSend { return "Finish or stop the current task to send this draft" }
         if let task = state.current { return task.displayTitle }
         if case .unreachable = state.status { return "Connection lost · Open details" }
         if let answer = state.answer { return answer }
@@ -101,7 +97,7 @@ struct ComposerView: View {
                         .buttonStyle(ComposerButtonStyle(prominent: true))
                         .accessibilityLabel("Send request").help("Send request (Return)")
                 }
-                if active {
+                if state.canStopTask {
                     Button { state.stop() } label: { Image(systemName: "stop.fill") }
                         .buttonStyle(ComposerButtonStyle(stop: true))
                         .accessibilityLabel("Stop task").help("Stop the current task and voice input")
@@ -133,8 +129,16 @@ struct ComposerView: View {
                         }
                     }
                     Divider()
-                    if state.live { Button("Stop Live voice") { state.setLive(false) } }
-                    Button("Stop task and hide") { state.stop(); hide() }
+                    if state.live {
+                        Button("Stop Live voice") { state.setLive(false) }
+                    } else {
+                        Button("Start Live voice") { state.setLive(true) }.disabled(!state.canStartLive)
+                    }
+                    if state.canStopTask {
+                        Button("Stop task and hide") { state.stop(); hide() }
+                    } else {
+                        Button("Hide command bar", action: hide)
+                    }
                     if state.sessionOpen { Button("End session") { state.endSession() } }
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: 13, weight: .bold)).frame(width: 26, height: 22)

@@ -18,8 +18,15 @@ import SwiftUI
 //                                     every onboarding screen to PNG (ImageRenderer, light
 //                                     and dark); needs no visible screen
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
-    let state = AppState.shared
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+    let state: AppState
+    private let sessionMenu = NSMenu(title: "Session")
+
+    init(state: AppState = .shared) {
+        self.state = state
+        super.init()
+    }
+
     var statusItem: NSStatusItem?
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
@@ -45,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let appMenu = NSMenu()
         updateItem.target = updates
         updateItem.action = #selector(UpdateController.menuAction)
+        let settings = appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
+        settings.target = self
         appMenu.addItem(updateItem)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -61,6 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+        let sessionItem = NSMenuItem()
+        sessionMenu.autoenablesItems = false
+        sessionMenu.delegate = self
+        sessionItem.submenu = sessionMenu
+        main.addItem(sessionItem)
         NSApp.mainMenu = main
     }
 
@@ -175,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         else { showComposer() }
     }
 
+    @objc func startVoice() { if state.canStartLive { state.setLive(true) } }
     @objc func stopVoice() { state.setLive(false); state.session?.stopSpeaking() }
     @objc func stopTask() { state.stop() }
     @objc func stopAndHide() {
@@ -384,7 +399,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+            b.toolTip = state.microphoneAllowed && !state.live
+                ? "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
+                : state.sendingText
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
@@ -411,6 +428,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === sessionMenu else { return }
+        menu.removeAllItems()
+        addSessionControls(to: menu)
+    }
+
+    /// The status menu and keyboard-accessible Session menu use the same
+    /// controls. Hiding never starts or stops a recording.
+    private func addSessionControls(to menu: NSMenu) {
+        func item(_ title: String, _ action: Selector, enabled: Bool = true) {
+            let button = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            button.target = self
+            button.isEnabled = enabled
+        }
+        item(composer?.isVisible == true ? "Hide command bar" : "Show command bar", #selector(toggleComposer))
+        if state.live {
+            item("Stop Live voice", #selector(stopVoice))
+        } else {
+            item("Start Live voice", #selector(startVoice), enabled: state.canStartLive)
+        }
+        item("Stop task", #selector(stopTask), enabled: state.canStopTask)
+        if state.canStopTask { item("Stop task and hide", #selector(stopAndHide)) }
+        if state.sessionOpen || state.reconnectAttempt > 0 { item("End session", #selector(endSession)) }
+        menu.addItem(.separator())
+        item("Session permissions…", #selector(openPermissionsWindow))
+    }
+
     /// Right-click (or Control-click) on the menu-bar icon.
     func statusMenu() -> NSMenu {
         let m = NSMenu()
@@ -428,22 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             m.addItem(.separator())
         }
-        func item(_ title: String, _ action: Selector) {
-            let button = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            button.target = self
-            m.addItem(button)
-        }
-        item(composer?.isVisible == true ? "Hide command bar" : "Show command bar", #selector(toggleComposer))
-        if state.live { item("Stop Live voice", #selector(stopVoice)) }
-        if state.sessionOpen || state.microphoneOpen {
-            item("Stop task", #selector(stopTask))
-            item("Stop task and hide", #selector(stopAndHide))
-            item("End session", #selector(endSession))
-        }
-        m.addItem(.separator())
-        let permissions = NSMenuItem(title: "Session permissions…", action: #selector(openPermissionsWindow), keyEquivalent: "")
-        permissions.target = self
-        m.addItem(permissions)
+        addSessionControls(to: m)
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
