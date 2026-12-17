@@ -257,3 +257,117 @@ extension WorkflowRecordingTests {
         }
     }
 }
+
+extension WorkflowRecordingTests {
+    /// The foreground programs here are three copies of a test binary that
+    /// only sleeps. Use separate private pseudo-terminals for the original,
+    /// the replay and the workspace duplicate. No input to a user's Terminal.
+    @Test(.enabled(if: WorkspaceProcess.tmux != nil))
+    func identifyAndRecreateThreeForegroundProgramsOnFreshTTYs() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("freefall-\(UUID())").resolvingSymlinksInPath()
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("fixture.c")
+        let binary = root.appendingPathComponent("fixture")
+        try "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n".write(to: source, atomically: true, encoding: .utf8)
+        try #require(WorkspaceProcess.run("/usr/bin/clang", [source.path, "-o", binary.path], timeout: 12).ok)
+        let tools: [WorkspaceTool] = [.codex, .claude, .gemini]
+        let folders = ["one", "with spaces", "Fin's"].map { root.appendingPathComponent($0) }
+        var programs = [String: String]()
+        for (index, tool) in tools.enumerated() {
+            let url = root.appendingPathComponent(tool.rawValue)
+            try fm.copyItem(at: binary, to: url)
+            programs[tool.rawValue] = url.path
+            try fm.createDirectory(at: folders[index], withIntermediateDirectories: false)
+        }
+        let exe = try #require(WorkspaceProcess.tmux)
+        let socket = "freefall-test-\(UUID())"
+        let env = ["HOME": root.path, "SHELL": "/bin/zsh", "PATH": "/usr/bin:/bin", "TERM": "xterm-256color"]
+        let mux = TerminalMultiplexer(executable: exe, socket: socket, environment: env)
+        defer { _ = mux.read(["kill-server"]) }
+        var ttys = [String: String]()
+        func open(_ session: String) throws {
+            let create = ["-u", "-L", socket, "-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_tty}",
+                          "-s", session, "-c", root.path, "/bin/zsh", "-f"]
+            let result = WorkspaceProcess.run(exe, create, environment: env)
+            try #require(result.ok)
+            let tty = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            try #require(tty.hasPrefix("/dev/tty") && !ttys.values.contains(tty))
+            ttys[session] = tty
+        }
+        func send(_ command: String, to session: String) throws {
+            try #require(ttys[session] != nil)
+            try #require(mux.read(["send-keys", "-t", session, "-l", command]).ok)
+            try #require(mux.read(["send-keys", "-t", session, "Enter"]).ok)
+        }
+        func inspect(_ session: String, expecting tool: WorkspaceTool) throws -> WorkspacePane {
+            let tty = try #require(ttys[session])
+            for _ in 0..<30 {
+                let observed = WorkspaceProcess.tab(tty: tty, names: [])
+                if observed.tool == tool, !observed.directory.isEmpty { return observed }
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+            throw WorkspaceProblem("Unexpected foreground program on the private \(session) fixture.")
+        }
+
+        var view = observation([])
+        var recorder = WorkflowRecording(name: "Terminal demonstration", baseline: view)
+        for (i, tool) in tools.enumerated() {
+            let session = "original\(i)"
+            try open(session)
+            var w = Self.terminal(.unknown)
+            w.panes = [try inspect(session, expecting: .shell)]
+            view.windows.append(.init(key: session, value: w))
+            recorder.observe(view, at: Double(i * 3))
+            let path = try #require(programs[tool.rawValue])
+            try send("cd -- \(WorkspaceSafety.shellQuote(folders[i].path)) && \(WorkspaceSafety.shellQuote(path))", to: session)
+            view.windows[i].value.panes = [try inspect(session, expecting: tool)]
+            recorder.observe(view, at: Double(i * 3 + 1))
+        }
+        for i in tools.indices {
+            view.windows[i].value.region = CGRect(x: Double(i) / 3, y: 0, width: 1.0 / 3, height: 1)
+            recorder.observe(view, at: Double(12 + i))
+        }
+        let saved = try JSONEncoder().encode(recorder.workflow)
+        let reopened = try JSONDecoder().decode(RecordedWorkflow.self, from: saved)
+        var checks = DesktopReplay.Checks()
+        checks.resolve = { programs[$0] }
+        let replay = try DesktopReplay.prepare(reopened, on: [Self.screen], checks: checks)
+        let copy = try DesktopReplay.prepare(view.snapshot(name: "Workspace"), on: [Self.screen], checks: checks)
+        try #require(replay.actions.count == 9 && copy.actions.count == 3)
+        for (prefix, plan) in [("replay", replay), ("copy", copy)] {
+            try #require(plan.programs == Set(programs.values))
+            var frames = [Int: CGRect]()
+            for action in plan.actions {
+                switch action {
+                case .terminal(let target, let rect, let launch):
+                    let session = "\(prefix)\(target.number - 1)"
+                    try open(session)
+                    try send(launch.command, to: session)
+                    frames[target.number] = rect
+                case .launch(let target, _, let launch):
+                    try send(launch.command, to: "\(prefix)\(target.number - 1)")
+                case .place(let target, let rect): frames[target.number] = rect
+                default: throw WorkspaceProblem("Unexpected action in the terminal test.")
+                }
+            }
+            for (i, tool) in tools.enumerated() {
+                let pane = try inspect("\(prefix)\(i)", expecting: tool)
+                #expect(pane.directory == view.windows[i].value.panes[0].directory)
+                #expect(frames[i + 1] == CGRect(x: 600 * i, y: 25, width: 600, height: 900))
+            }
+        }
+        #expect(ttys.count == 9)
+        for (i, tool) in tools.enumerated() {
+            let original = try inspect("original\(i)", expecting: tool)
+            // lsof reports /private/var where Foundation can report /var.
+            // Compare the actual filesystem identity, then check the unchanged path.
+            let expected = try folders[i].resourceValues(forKeys: [.fileResourceIdentifierKey])
+            let actual = try URL(fileURLWithPath: original.directory).resourceValues(forKeys: [.fileResourceIdentifierKey])
+            let identity = try #require(expected.fileResourceIdentifier)
+            #expect(identity.isEqual(actual.fileResourceIdentifier))
+            #expect(original.directory == view.windows[i].value.panes[0].directory)
+        }
+    }
+}
