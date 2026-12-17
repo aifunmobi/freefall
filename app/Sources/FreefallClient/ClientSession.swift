@@ -36,6 +36,8 @@ public struct SessionConfig {
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
+    /// Standalone client and benchmarks retain their original unpaced timing.
+    public var actionSpeed: ActionSpeed = .fast
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
     public var flyToTargets = true
@@ -119,6 +121,7 @@ public struct SessionEvents {
     public var disconnected: (String) -> Void = { _ in }
     public var label: (LabelUpdated) -> Void = { _ in }
     public var task: (TaskUpdated) -> Void = { _ in }
+    public var confirmationWait: (_ command: String, _ milliseconds: Double) -> Void = { _, _ in }
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
@@ -189,6 +192,11 @@ public final class ClientSession {
         return executor
     }
 
+    public var actionSpeed: ActionSpeed
+    private var delayedPump: DispatchWorkItem?
+    var lastActionAt: Double?
+    private var pacingAction = false
+    private var pendingConfirmation: (id: String, command: String, start: Double)?
     var queue: [WireCommand] = []
     var inFlight: WireCommand?
     /// Input this session started and has not finished: a command queued or
@@ -236,6 +244,7 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         let config = config.applyingAccess()
         self.config = config
+        actionSpeed = config.actionSpeed
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
@@ -345,7 +354,7 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            self?.replyToConfirmation(id, approved: ok)
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -1118,12 +1127,21 @@ public final class ClientSession {
         return min(asked, cap)
     }
 
+    func replyToConfirmation(_ id: String, approved: Bool) {
+        if let waiting = pendingConfirmation, waiting.id == id {
+            pendingConfirmation = nil
+            if approved && accessValid { events.confirmationWait(waiting.command, clock.ms(since: waiting.start)) }
+        }
+        send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: approved))
+    }
+
     func confirm(_ r: ConfirmRequest) {
         if stopped {
             send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
         } else if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+            pendingConfirmation = r.cmd_id.map { (r.confirm_id, $0, clock.now()) }
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
@@ -1308,12 +1326,32 @@ public final class ClientSession {
 
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
-        guard inFlight == nil, !queue.isEmpty else { return }
-        let cmd = queue.removeFirst()
-        inFlight = cmd
+        guard inFlight == nil, delayedPump == nil, let cmd = queue.first else { return }
+        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         busy = true
+        if let command = parsed?.command, !stopped, accessValid {
+            let delay = actionSpeed.delay(before: command, lastAction: lastActionAt, now: clock.now(),
+                                          holding: !executor.held.isEmpty || !simulation.held.isEmpty)
+            if delay > 0 {
+                // Keep it in the queue. Stop can NACK the command immediately.
+                // Recheck target, mode, expiry and frame freshness after waiting.
+                let ticket = generation
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.generation == ticket else { return }
+                    self.delayedPump = nil
+                    self.pump()
+                }
+                delayedPump = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+                return
+            }
+        }
+        queue.removeFirst()
+        inFlight = cmd
+        pacingAction = parsed?.command.map(ActionSpeed.paced) ?? false
         // An Insert's `type` line, checked before any backend is picked.
-        if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
+        if insertPending, case .type? = parsed?.command {
             insertPending = false
             let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
             if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
@@ -1326,8 +1364,6 @@ public final class ClientSession {
             return
         }
         let ticket = generation
-        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
-        let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
             if case .rejected(let r)? = parsed?.result { reason = r }
@@ -1430,6 +1466,8 @@ public final class ClientSession {
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        if pacingAction && out.ok { lastActionAt = out.postedAt ?? clock.now() }
+        pacingAction = false
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
@@ -1478,6 +1516,11 @@ public final class ClientSession {
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
+        delayedPump?.cancel()
+        delayedPump = nil
+        lastActionAt = nil
+        pacingAction = false
+        pendingConfirmation = nil
         queue.removeAll()
         insertPending = false
         if scope == .escape {

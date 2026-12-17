@@ -73,16 +73,15 @@ struct SettingsView: View {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, controlAllowed: state.controlAllowed).frame(width: 320)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Speed").accessibilityHidden(true)
-                        Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
-                            .accessibilityLabel("Speed")
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Action speed", selection: $state.actionSpeed) {
+                        Text("Deliberate").tag(ActionSpeed.deliberate)
+                        Text("Balanced").tag(ActionSpeed.balanced)
+                        Text("Fast").tag(ActionSpeed.fast)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                    .pickerStyle(.segmented)
+                    Text("Sets the pace of clicks and typing. Model and pointer speeds stay the same.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)

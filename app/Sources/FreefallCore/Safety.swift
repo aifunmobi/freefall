@@ -1,5 +1,32 @@
 import Foundation
 
+/// Minimum spacing between consecutive actions, independent of provider
+/// latency and pointer animation. Never stretch a held key or mouse gesture.
+public enum ActionSpeed: Double, CaseIterable, Sendable {
+    case deliberate = 0, balanced = 0.5, fast = 1
+
+    public var interval: TimeInterval {
+        switch self {
+        case .deliberate: return 0.4
+        case .balanced: return 0.1
+        case .fast: return 0
+        }
+    }
+
+    public static func paced(_ command: Command) -> Bool {
+        switch command {
+        case .click, .double, .drag, .scroll, .type, .press, .pressElement, .typeElement, .focusElement, .open:
+            return true
+        default: return false
+        }
+    }
+
+    public func delay(before command: Command, lastAction: Double?, now: Double, holding: Bool) -> Double {
+        guard let lastAction, !holding, Self.paced(command) else { return 0 }
+        return max(0, interval - max(0, now - lastAction))
+    }
+}
+
 /// Monotonic session clock in seconds; starts at 0 on `session.create`.
 public final class SessionClock: @unchecked Sendable {
     private let start: UInt64

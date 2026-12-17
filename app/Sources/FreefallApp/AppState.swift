@@ -210,7 +210,12 @@ final class AppState: ObservableObject {
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    @Published var actionSpeed: ActionSpeed {
+        didSet {
+            defaults.set(actionSpeed.rawValue, forKey: "speed")
+            session?.actionSpeed = actionSpeed
+        }
+    }
     @Published var letModelSeeFreefall: Bool {
         didSet {
             defaults.set(letModelSeeFreefall, forKey: "seeFreefall")
@@ -456,7 +461,7 @@ final class AppState: ObservableObject {
     private var audioGeneration = 0
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
-    var confirmStarted: [String: Date] = [:]
+    private var confirmationWait: (command: String, milliseconds: Double)?
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
 
@@ -518,7 +523,7 @@ final class AppState: ObservableObject {
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
-        speed = d.object(forKey: "speed") as? Double ?? 0.5
+        actionSpeed = ActionSpeed(rawValue: d.object(forKey: "speed") as? Double ?? 0.5) ?? .balanced
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
@@ -1067,6 +1072,7 @@ final class AppState: ObservableObject {
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
+        cfg.actionSpeed = actionSpeed
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
@@ -1183,6 +1189,10 @@ final class AppState: ObservableObject {
         s.events.task = { [weak self, weak s] t in
             guard let self, let s, self.session === s else { return }
             self.taskUpdated(t)
+        }
+        s.events.confirmationWait = { [weak self, weak s] command, ms in
+            guard let self, let s, self.session === s else { return }
+            self.confirmationWait = (command, ms)
         }
         s.events.commandDone = { [weak self, weak s] c, out in
             guard let s, self?.session === s else { return }
@@ -1364,7 +1374,7 @@ final class AppState: ObservableObject {
     }
 
     private func finishDisconnectedTasks() {
-        confirmStarted.removeAll()
+        confirmationWait = nil
         guard tasks.contains(where: { $0.state == "active" || $0.state == "queued" }) else { return }
         TaskBook.finishDisconnected(&tasks)
         saveHistory()
@@ -1730,7 +1740,10 @@ final class AppState: ObservableObject {
         let preview = c.mode == InputMode.dryRun.rawValue || out.via == "dry-run"
         let text = Step.words(for: c.line, dryRun: preview, succeeded: out.ok)
         var s = Step(id: c.cmd_id, line: c.line, text: text, status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
-        if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
+        if let w = confirmationWait, w.command == c.cmd_id {
+            s.waitedMs = w.milliseconds
+            confirmationWait = nil
+        }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
 
