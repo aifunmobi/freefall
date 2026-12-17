@@ -119,18 +119,22 @@ class QuartzBackend:
                 etype = drag_t if self.buttons_down else Q.kCGEventMouseMoved
             elif e.kind == "mouse_down":
                 etype = down_t
-                self.buttons_down.add(e.button)
             elif e.kind == "mouse_up":
                 etype = up_t
-                self.buttons_down.discard(e.button)
             else:
                 etype = drag_t
             ev = Q.CGEventCreateMouseEvent(self.source, etype, (x, y), btn)
             if e.kind in {"mouse_down", "mouse_up"}:
                 Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, e.click_state)
             self._post(ev, e.flags)
+            if e.kind == "mouse_down":
+                self.buttons_down.add(e.button)
+            elif e.kind == "mouse_up":
+                self.buttons_down.discard(e.button)
             return
         if e.kind in {"key_down", "key_up"}:
+            if not e.key:
+                raise ValueError("key event without a key")
             down = e.kind == "key_down"
             # A key goes up with the code and layer flags it went down with,
             # even if the layout changed while it was held.
@@ -138,6 +142,8 @@ class QuartzBackend:
             extra = self.down_flags.get(e.key, 0)
             if code is None:
                 code, extra = self.character_stroke(e.key) if len(e.key) == 1 else (e.keycode, 0)
+            if code is None:
+                raise ValueError("key event without a keycode")
             ev = Q.CGEventCreateKeyboardEvent(self.source, code, down)
             self._post(ev, e.flags | extra)
             if down:
@@ -148,6 +154,8 @@ class QuartzBackend:
                 self.down_flags.pop(e.key, None)
             return
         if e.kind == "unicode":
+            if e.text is None:
+                raise ValueError("unicode event without text")
             for down in (True, False):
                 ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
                 Q.CGEventKeyboardSetUnicodeString(ev, len(e.text.encode("utf-16-le")) // 2, e.text)

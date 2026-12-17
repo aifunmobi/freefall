@@ -127,15 +127,24 @@ public enum EventPlanner {
             var evs: [OSEvent] = []
             var chunk = ""
             var units = 0
-            for ch in text {
-                let u = ch.utf16.count
-                if units + u > typeChunk {
+            func add(_ value: String, _ size: Int) {
+                if units + size > typeChunk {
                     evs.append(OSEvent(.unicode, flags: f, text: chunk))
                     chunk = ""
                     units = 0
                 }
-                chunk.append(ch)
-                units += u
+                chunk += value
+                units += size
+            }
+            for ch in text {
+                let size = ch.utf16.count
+                if size <= typeChunk {
+                    add(String(ch), size)
+                } else {
+                    // A single grapheme can contain an arbitrary number of
+                    // combining marks. Split only these at scalar boundaries.
+                    for scalar in ch.unicodeScalars { add(String(scalar), scalar.utf16.count) }
+                }
             }
             if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
             return evs

@@ -17,14 +17,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # Windows: msvcrt.locking below instead
-    fcntl = None
-try:
-    import msvcrt
-except ImportError:  # macOS and Linux: fcntl.flock above
-    msvcrt = None
+from ._file_locks import fcntl, msvcrt
 
 LOCK_WAIT_S = 10.0  # how long a writer waits for another one on Windows
 # Windows: another program can hold the notes file open for a moment (a
@@ -43,6 +36,8 @@ def _lock_windows(fd: int) -> None:
     file. LK_NBLCK fails at once while another writer (a process, or another
     handle in this one) holds it, so wait with short sleeps, up to
     LOCK_WAIT_S."""
+    if msvcrt is None:
+        raise AppNotesError("file locking is unavailable")
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -197,8 +192,8 @@ class AppNotes:
                 finally:
                     os.lseek(fd, 0, os.SEEK_SET)
                     msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:  # no lock call on this system: the atomic replace still keeps the file whole
-                yield
+            else:
+                raise AppNotesError("file locking is unavailable")
         finally:
             os.close(fd)  # closing releases a flock
 

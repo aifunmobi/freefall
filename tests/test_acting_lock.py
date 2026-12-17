@@ -161,3 +161,11 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
     assert "Another Freefall agent is acting" in capsys.readouterr().err
+
+
+def test_no_agent_acts_when_a_native_lock_cannot_be_obtained(monkeypatch):
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", None)
+    with pytest.raises(acting.LockUnavailable):
+        with acting.acting():
+            pytest.fail("entered the acting section without an available lock")

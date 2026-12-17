@@ -15,12 +15,13 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Callable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
-from ..act.focus import FrontApp, bring_to_front
+from ..act.focus import FocusTarget, FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
@@ -408,10 +409,10 @@ class Brain:
         # (`_retarget`). Until a keyboard line has been refocused,
         # `_refocus_due` is set.
         self._refocus_due = False
-        self._refocus_target: int | None = None
-        self._answered_in: int | None = None
+        self._refocus_target: FocusTarget | None = None
+        self._answered_in: FocusTarget | None = None
         # The target this line was refocused to; re-read right before the send.
-        self._send_to: int | None = None
+        self._send_to: FocusTarget | None = None
         # An approved click left the app the user answered in (the terminal)
         # in front for the whole retarget wait: the app it brings, if any,
         # is not known yet. The next keyboard line adopts an app that is
@@ -472,6 +473,7 @@ class Brain:
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
+        self.task = ""
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -561,7 +563,7 @@ class Brain:
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)
-        if self.task_from_partial and getattr(self, "task", None):
+        if self.task_from_partial and self.task:
             self.task_from_partial = False
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
@@ -679,7 +681,7 @@ class Brain:
         if moves_focus(cmd):
             self._focus = None
 
-    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> None:
         self._not_run(cmd)
         if assessment is not None:
             assessment.cancel()
@@ -740,7 +742,7 @@ class Brain:
         self._log("guide_refused", line=cmd.raw)
         self._finish_timing(timing)
 
-    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> bool:
         """Check a draw line once (capability and limits). True: refused here,
         with feedback for the model; the run goes on (a drawing is not an action)."""
         if cmd.verb not in draw.ALL_DRAW_VERBS:
@@ -761,7 +763,7 @@ class Brain:
         self._finish_timing(timing)
         return True
 
-    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> bool:
         """Count a line against this turn's mouse-drawing limits, once, in
         command order. True: it went past a limit, or an earlier line did, so
         it is skipped. A drawing is otherwise bounded only by the model's
@@ -1141,7 +1143,7 @@ class Brain:
             self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
         return ok
 
-    async def _ask_to_adopt(self, cmd: Command, pid: int) -> str | None:
+    async def _ask_to_adopt(self, cmd: Command, pid: FocusTarget) -> str | None:
         """A click is pending and an app that is neither the old target nor
         the terminal is in front: it may be the app the click brought, or one
         that came forward on its own (a Gatekeeper or update dialog). Ask the
@@ -1228,7 +1230,7 @@ class Brain:
             # pending) and the app the user answered in.
             target, answered_in = self._refocus_target, self._answered_in
             front = await asyncio.to_thread(self.front_app.front_pid)
-            if front != target and front != answered_in:
+            if target is None or answered_in is None or (front != target and front != answered_in):
                 return self._refuse_keys(cmd, "other_app_in_front")
             self._log("refocus", line=cmd.verb, result="adopted")
         elif front != target and front != answered_in:
@@ -1288,7 +1290,7 @@ class Brain:
             self._target_pending = True
             self._log("refocus", line=cmd.verb, result=result)
 
-    def _front_after_line(self) -> int | None:
+    def _front_after_line(self) -> FocusTarget | None:
         assert self.front_app is not None
         front = None
         for i in range(max(1, round(RETARGET_WAIT_S / RETARGET_POLL_S))):
@@ -1304,7 +1306,7 @@ class Brain:
         cmd: Command,
         timing: ActionTiming,
         frame: Frame,
-        assessment: asyncio.Task | None = None,
+        assessment: asyncio.Future | None = None,
         plan: dict | None = None,
     ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
@@ -1739,7 +1741,8 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
+        context_for = partial(
+            build_context,
             task=self.task,
             frame=frame,
             turn=turn,
@@ -1751,19 +1754,18 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
+        )
+        context = context_for(
+            hints=self.hints,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
+        # Private hints and app notes are deliberately absent from the log context.
+        logged = context_for(hints=[h for h in self.hints if h not in self.private_hints])
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -2347,11 +2349,12 @@ class Brain:
                 break
             turn += 1
             early = None
+            threshold = self.cfg.early_done_threshold
             if (
                 self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
-                and self.cfg.early_done_threshold is not None
+                and threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
             ):
@@ -2378,8 +2381,9 @@ class Brain:
                 except BaseException:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
+                    self._hold = None
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and threshold is not None and p >= threshold:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -2388,13 +2392,17 @@ class Brain:
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     turn -= 1  # that planner turn was abandoned before it acted
                     break
+                assert self._hold is not None  # created with the overlapping turn
                 self._hold.set()
                 self._hold = None
             try:
                 n, stopped = await turn_task
             except Exception as exc:
                 unreadable = self._model_failed and unreadable_reply(exc)
-                if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
+                # A parse failure can itself be a 5xx. All transient errors
+                # share one retry budget for this turn.
+                retryable = not (reread or blip_retried or self._turn_commands or self._stopping())
+                if unreadable and retryable:
                     # Public #1060: the model server could not read the
                     # reply (Ollama's Qwen tool-call parser) and nothing of
                     # this turn ran, so planning it once more is safe. Once
@@ -2409,7 +2417,7 @@ class Brain:
                     turn -= 1  # the same turn again
                     continue
                 wait = blip_delay(exc) if self._model_failed else None
-                if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
+                if wait is not None and retryable:
                     # A model blip (busy, a 5xx, a timeout, a dropped stream)
                     # before any line of this turn went to the dispatcher:
                     # nothing ran, so planning the turn once more is safe.
@@ -2429,9 +2437,12 @@ class Brain:
                     self.extra_images = images_before + self.extra_images
                     turn -= 1  # the same turn again
                     continue
+                # Same metric as a completed turn: lines handed to the
+                # dispatcher, not a claim that input reached the screen.
+                result.commands += self._turn_commands
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed and (step := next_step(exc)):
-                    tried = " after one retry" if blip_retried else ""
+                    tried = " after one retry" if blip_retried or reread else ""
                     result.error = f"{step} (the model call failed{tried}: {error_text(exc, limit=200)})"
                 if unreadable and reread:
                     result.error = (
@@ -2530,6 +2541,9 @@ class Brain:
         released = self.executor.release_all()
         if released:
             self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+        if self.executor.held.keys or self.executor.held.button:
+            result.status = "error"
+            result.error = "Could not release all held input. Check the keyboard and mouse."
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())

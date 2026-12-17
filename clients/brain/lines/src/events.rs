@@ -11,7 +11,7 @@ use crate::mapping::Mapping;
 
 /// Pixels per scroll "line" in the screenshot space the model sees.
 pub const SCROLL_PX_PER_LINE: f64 = 40.0;
-/// Characters per `unicode` event.
+/// UTF-16 code units per `unicode` event.
 pub const TYPE_CHUNK: usize = 20;
 
 /// One input event (`OSEvent`).
@@ -283,15 +283,25 @@ pub fn plan_events(
         }
         "type" => {
             let text = a.get("text").and_then(Value::as_str).ok_or(PlanError::Invalid)?;
-            let chars: Vec<char> = text.chars().collect();
-            Ok(chars
-                .chunks(TYPE_CHUNK)
-                .map(|c| OsEvent {
-                    text: Some(c.iter().collect()),
-                    flags: f,
-                    ..OsEvent::new("unicode")
-                })
-                .collect())
+            let chunk = |s: &str| OsEvent {
+                text: Some(s.to_owned()),
+                flags: f,
+                ..OsEvent::new("unicode")
+            };
+            let mut events = Vec::new();
+            let (mut start, mut units) = (0, 0);
+            for (i, ch) in text.char_indices() {
+                if units + ch.len_utf16() > TYPE_CHUNK {
+                    events.push(chunk(&text[start..i]));
+                    start = i;
+                    units = 0;
+                }
+                units += ch.len_utf16();
+            }
+            if start < text.len() {
+                events.push(chunk(&text[start..]));
+            }
+            Ok(events)
         }
         "press" => {
             let keys: Vec<&str> = a

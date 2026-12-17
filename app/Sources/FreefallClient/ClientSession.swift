@@ -95,6 +95,7 @@ public struct GuideMark: Equatable, Sendable {
 public struct SessionEvents {
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
+    public var stopped: () -> Void = {}
     public var disconnected: (String) -> Void = { _ in }
     public var label: (LabelUpdated) -> Void = { _ in }
     public var task: (TaskUpdated) -> Void = { _ in }
@@ -288,7 +289,10 @@ public final class ClientSession {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
+            t.onDecision = { [weak self] d, input in
+                // The listen-only tap runs on main before the button action.
+                // A click on our confirmation is the user's response.
+                if d == .interrupt, self?.isConfirmationClick(input) == true { return }
                 DispatchQueue.main.async { self?.userInput(d) }
             }
             t.onEscape = { [weak self] in
@@ -319,6 +323,7 @@ public final class ClientSession {
     }
 
     public func close() {
+        cancelSpeechFallback()
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -496,9 +501,9 @@ public final class ClientSession {
 
     // MARK: - Outgoing
 
-    func send<T: Encodable>(_ type: String, _ payload: T) {
+    func send<T: Encodable>(_ type: String, _ payload: T, id: String = Envelope.newID()) {
         guard mayTalk, let data = try? JSONValue.from(payload) else { return }
-        connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
+        connection.send(Envelope(type: type, id: id, session: sessionID, ts: clock.now(), data: data))
     }
 
     public func resumeInput() {
@@ -509,6 +514,7 @@ public final class ClientSession {
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
+        cancelSpeechFallback()
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
@@ -540,6 +546,18 @@ public final class ClientSession {
     }
 
     let talk = TalkAudio()
+    private var recordingID: String?
+    private var recognition: Task<Void, Never>?
+
+    // A late completion must not resume the session after Stop, a new
+    // recording or a typed request, even if the recognizer ignores cancel.
+    private func cancelSpeechFallback() {
+        recognition?.cancel()
+        recognition = nil
+        recordingID = nil
+        talk.end()
+        _ = talk.take()
+    }
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
@@ -554,11 +572,16 @@ public final class ClientSession {
         let choice = await SpeechFallback.choose(brainAsked: e.speech_fallback == true, recognizer: recognizer,
                                                  locale: locale, hasAudio: !pcm.isEmpty)
         var text: String?
+        guard !Task.isCancelled else { return }
         if choice == .appleOnDevice, let recognizer {
             text = try? await recognizer.transcribe(pcm, locale: locale)
         }
         let heard = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        await MainActor.run { self.finishOnDevice(heard, after: e) }
+        await MainActor.run {
+            guard !Task.isCancelled, !self.stopped else { return }
+            self.recognition = nil
+            self.finishOnDevice(heard, after: e)
+        }
     }
 
     func finishOnDevice(_ text: String, after e: ErrorEvent) {
@@ -580,6 +603,7 @@ public final class ClientSession {
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk() {
+        cancelSpeechFallback()
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
 
@@ -588,8 +612,12 @@ public final class ClientSession {
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
         talk.end()
+        guard !stopped else { return }
+        let id = Envelope.newID()
+        recordingID = id
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        send(EventType.inputAudioEnd,
+             InputAudioEnd(pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())), id: id)
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -635,6 +663,7 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
+        cancelSpeechFallback()
         stopped = false
         tap?.resetKillSwitch()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
@@ -972,10 +1001,19 @@ public final class ClientSession {
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
+                // A delayed failure must not clear or transcribe a newer recording.
+                if let id = e.audio_id, id != recordingID { return }
+                if recordingID != nil, e.code == "audio_busy" || e.code == "audio_empty"
+                    || (e.code == "audio" && e.speech_fallback != true) {
+                    recordingID = nil
+                    _ = talk.take()
+                }
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
+                    guard !stopped, recordingID != nil else { return }
+                    recordingID = nil
                     let pcm = talk.take()
                     if !pcm.isEmpty {
-                        Task { await self.transcribeOnDevice(pcm, after: e) }
+                        recognition = Task { await self.transcribeOnDevice(pcm, after: e) }
                         return
                     }
                 }
@@ -1017,7 +1055,9 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
-        if let o = overlay {
+        if stopped {
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+        } else if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
@@ -1345,6 +1385,12 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
+    func isConfirmationClick(_ input: ObservedInput) -> Bool {
+        guard input.kind == .mouseDown, let x = input.x, let y = input.y,
+              let model = overlay?.model, model.confirm != nil, let rect = model.pillRect else { return false }
+        return rect.contains(CGPoint(x: x, y: y))
+    }
+
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
         case .ignore: return
@@ -1359,6 +1405,7 @@ public final class ClientSession {
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        overlay?.model.set(state: .paused, text: "Stopped")
     }
 
     /// Cancel pending work, release held input, tell the brain.
@@ -1370,6 +1417,8 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            cancelSpeechFallback()
+            events.stopped()
             voice.flush()
             escapePressed()
         }

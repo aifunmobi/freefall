@@ -14,7 +14,7 @@ import textwrap
 import time
 from contextlib import aclosing
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from . import __version__, app_status
 from .config import Config, ConfigError, load_config, split_spec
@@ -168,7 +168,7 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
     try:
         import ctypes
 
-        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        elevated = sys.platform == "win32" and bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         elevated = False
     rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
@@ -334,7 +334,8 @@ def _local_server_status(r, url: str) -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    usable = sum(1 for m in data if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip())
+    return f"reachable at {url} ({usable} models)"
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
@@ -343,8 +344,8 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0), trust_env=False, transport=transport) as local_c,
+        httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0), transport=transport) as remote_c,
     ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:
@@ -360,6 +361,8 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             try:
                 r = await c.get(f"{url}/models", headers=headers)
                 out.append((vendor, _local_server_status(r, url)))
+            except httpx.TimeoutException:
+                out.append((vendor, f"timed out listing models ({url})"))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
     return out
@@ -692,7 +695,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         missing = key is not None and cfg.api_key(key) is None
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
         fix = None
-        if missing:
+        if missing and key is not None:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
                 "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
@@ -725,8 +728,8 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     if not codex:
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
-            return line, fix if selected else None
+            issue = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
+            return line, issue if selected else None
         return (
             "Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
             chatgpt.INSTALL_HINT if selected else None,
@@ -1022,10 +1025,14 @@ async def _run_async(args, cfg: Config) -> int:
 
         loop = asyncio.get_running_loop()
         on_user_input = watch_user_input(brain, executor, loop)
+
+        def on_kill() -> None:
+            loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping")
+
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_kill=on_kill,
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
@@ -1315,7 +1322,7 @@ def cmd_replay(args) -> int:
     events = []
     incomplete = False
     try:
-        for event in iter_run(path):
+        for event in iter_run(path, for_replay=True):
             events.append(event)
     except RunRecordError as exc:
         if not exc.unterminated or not events:
@@ -1342,10 +1349,10 @@ def cmd_replay(args) -> int:
                 if line.strip():
                     emit(f"           | {line}")
         elif kind == "timing":
-            fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
+            fields: dict[str, Any] = {k: ev[k] for k in ActionTiming.__dataclass_fields__ if k in ev}
             timings.append(ActionTiming(**fields))
         elif kind == "run_done":
-            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary') or ev.get('error') or ''}")
     if timings:
         emit("\n" + timing_table(timings))
     return 1 if incomplete else 0
@@ -1640,11 +1647,11 @@ def cmd_notes(args) -> int:
                         file=sys.stderr,
                     )
             case "remove":
-                app = store.remove(args.app)
-                if app is None:
+                removed = store.remove(args.app)
+                if removed is None:
                     print(f"no notes for {args.app.strip()}")
                     return 1
-                print(f"removed the notes for {app}")
+                print(f"removed the notes for {removed}")
             case "clear":
                 store.clear()
                 print("removed all app notes")
@@ -1675,7 +1682,7 @@ def _notes_json(args, cfg, store) -> int:
     which Swift decodes): the output survives any locale's stdout encoding."""
     from .app_notes import AppNotesError
 
-    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    out: dict[str, Any] = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
     try:
         match args.notes_cmd or "list":
             case "add":

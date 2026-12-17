@@ -205,6 +205,13 @@ def test_type_chunks_and_scroll_direction():
     assert plan("scroll 10 10 0 -5")[1].dy == 1
 
 
+def test_typing_respects_the_utf16_limit_without_splitting_a_surrogate_pair():
+    text = "x" * 19 + "😁" * 11
+    events = plan(f'type "{text}"')
+    assert [len(e.text.encode("utf-16-le")) // 2 for e in events] == [19, 20, 2]
+    assert "".join(e.text for e in events) == text
+
+
 def test_drag_has_down_moves_up():
     kinds = [e.kind for e in plan("drag 0 0 100 100") if e.kind != "sleep"]
     assert kinds[0] == "mouse_move" and kinds[1] == "mouse_down" and kinds[-1] == "mouse_up"
@@ -325,3 +332,43 @@ def test_input_monitor_logic():
     assert not ks.stopped
     mon.handle("key_down", ESC_KEYCODE, tagged=False, now=3.2)
     assert ks.stopped and killed == [1]
+
+
+def test_failed_input_release_is_not_reported_as_posted_and_can_be_retried():
+    class Backend(DryRunBackend):
+        fail = True
+
+        def post(self, event):
+            if self.fail and (event.kind == "mouse_up" or event.key == "cmd"):
+                raise OSError("not posted")
+            super().post(event)
+
+    backend = Backend()
+    ex = Executor(backend, SessionClock(), live=True)
+    ex.held = HeldState(keys=["cmd", "shift"], button="left")
+    ex.pressed_at = (40, 20)
+    events = ex.release_all()
+    assert [e.kind for e in events] == ["mouse_drag", "key_up"]
+    assert ex.killswitch.stopped
+    assert ex.held.keys == ["cmd"] and ex.held.button == "left"
+    assert ex.pressed_at == (40, 20)
+    backend.fail = False
+    assert [e.kind for e in ex.release_all()] == ["mouse_drag", "mouse_up", "key_up"]
+    assert not ex.held.keys and ex.held.button is None
+    assert ex.release_all() == []
+
+
+@pytest.mark.parametrize("kind, pressed", [("mouse_down", False), ("mouse_up", True)])
+def test_quartz_tracks_only_successfully_posted_buttons(kind, pressed):
+    from unittest.mock import Mock
+    from freefall.act.events import OSEvent
+    from freefall.act.quartz import QuartzBackend
+
+    backend = QuartzBackend.__new__(QuartzBackend)
+    backend.source = None
+    backend.Q = Mock()
+    backend.buttons_down = {"left"} if pressed else set()
+    backend._post = Mock(side_effect=OSError("input unavailable"))
+    with pytest.raises(OSError):
+        backend.post(OSEvent(kind, 10, 15))
+    assert ("left" in backend.buttons_down) == pressed

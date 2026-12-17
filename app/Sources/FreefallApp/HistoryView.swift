@@ -64,7 +64,7 @@ struct HistoryView: View {
         HStack(spacing: 8) {
             StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
             VStack(alignment: .leading, spacing: 1) {
-                Text(t.title).font(T.body).lineLimit(1)
+                Text(t.displayTitle).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
             }
             Spacer()
@@ -82,6 +82,9 @@ struct HistoryView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t.title).font(T.title).foregroundStyle(P.ink)
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
+                }
+                if let notice = t.previewNotice {
+                    Label(notice, systemImage: "eye").font(T.headline).foregroundStyle(P.ink)
                 }
                 if !t.notes.isEmpty {
                     Text(t.notes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)
@@ -101,7 +104,7 @@ struct HistoryView: View {
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
                     Button("Copy log") {
-                        let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
+                        let log = (t.previewNotice.map { $0 + "\n" } ?? "") + t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(log, forType: .string)
                     }.buttonStyle(SecondaryButton())

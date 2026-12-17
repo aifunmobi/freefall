@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import FreefallClient
@@ -136,6 +137,52 @@ import FreefallCore
         }
         for type in [NSEvent.EventType.keyUp, .leftMouseUp, .rightMouseDown, .otherMouseUp, .flagsChanged] {
             #expect(OverlayPanel.dropsInjected(type, key))
+        }
+    }
+}
+
+@MainActor @Test func onlyTheVisibleConfirmationReceivesPillClicks() {
+    let overlay = OverlayController()
+    let s = ClientSession(config: SessionConfig(), overlay: overlay)
+    overlay.model.pillRect = CGRect(x: -70, y: 12, width: 150, height: 50)
+    let click = ObservedInput(kind: .mouseDown, time: 1, x: -44, y: 17)
+    #expect(!s.isConfirmationClick(click))
+    overlay.model.requestConfirm(id: "ask", summary: "Confirm", countdown: 10)
+    #expect(s.isConfirmationClick(click))
+    #expect(!s.isConfirmationClick(.init(kind: .mouseDown, time: 1, x: -72, y: 17)))
+    #expect(!s.isConfirmationClick(.init(kind: .keyDown, keyCode: 53, time: 1)))
+    s.userStop()
+    #expect(overlay.model.confirm == nil)
+    #expect(!s.isConfirmationClick(click))
+}
+
+@MainActor @Test func confirmationFitsTheOverlayWithMultilineAndUnbrokenText() throws {
+    for (index, summary) in ["Send email", String(repeating: "Review the selected files ", count: 16) + "before sending",
+                             String(repeating: "名", count: 400)].enumerated() {
+        let pill = ConfirmPill(summary: summary, remaining: 10, total: 10, onApprove: { _ in }, onCancel: {})
+        let host = NSHostingView(rootView: pill)
+        let size = host.fittingSize
+        #expect(size.width <= 600 && size.width >= 150)
+        if index == 0 { #expect(size.width < 400) }
+        let screen = CGSize(width: 800, height: 600)
+        for tip in [CGPoint.zero, CGPoint(x: 799, y: 599)] {
+            let p = OverlayRootView.pillCenter(near: tip, pill: size, screen: screen)
+            let rect = CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height)
+            #expect(CGRect(origin: .zero, size: screen).contains(rect))
+        }
+        #expect(size.height <= 60 && size.height >= 36)
+        if let folder = ProcessInfo.processInfo.environment["FREEFALL_TEST_ARTIFACTS"] {
+            for scheme in [ColorScheme.light, .dark] {
+                let canvas = pill.frame(width: 600, height: 60)
+                    .background(scheme == .light ? Color.white : Color.black)
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: canvas)
+                renderer.scale = 2
+                let cg = try #require(renderer.cgImage)
+                let png = try #require(NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]))
+                let file = "confirm-\(index)-\(scheme == .light ? "light" : "dark").png"
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(file))
+            }
         }
     }
 }

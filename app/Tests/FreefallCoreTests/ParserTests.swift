@@ -101,3 +101,15 @@ import Testing
         #expect(Keys.codes["return"] == 36)
     }
 }
+
+extension ParserTests {
+    @Test func literalTextAndOneInstructionPerLine() {
+        #expect(cmd("type “It’s „gut“”") == .type(text: "It’s „gut“"))
+        #expect(cmd(#"type "C:\new\temp""#) == .type(text: #"C:\new\temp"#))
+        #expect(cmd(#"type "C:\\new\\temp""#) == .type(text: #"C:\new\temp"#))
+        for s in ["move 1 2 click 3 4", "wait 10 press return", "press tab press return",
+                  #"open "Notes"wait 10"#, #"type "foo" type "bar""#] {
+            #expect(rejected(s) != nil)
+        }
+    }
+}

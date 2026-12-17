@@ -537,3 +537,14 @@ def test_versionless_app_notes_can_still_be_edited(store):
     store.path.write_text(json.dumps({"apps": {"Mail": ["First"]}}), encoding="utf-8")
 
     assert store.add("Mail", "Second") == ("Mail", ["First", "Second"])
+
+
+def test_unavailable_lock_does_not_overwrite_notes(store, monkeypatch):
+    from freefall import app_notes as module
+
+    store.add("Mail", MAIL_NOTE)
+    monkeypatch.setattr(module, "fcntl", None)
+    monkeypatch.setattr(module, "msvcrt", None)
+    with pytest.raises(AppNotesError, match="locking is unavailable"):
+        store.add("Mail", "Use a brief greeting")
+    assert store.all() == {"Mail": [MAIL_NOTE]}

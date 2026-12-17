@@ -243,7 +243,7 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
 
     class FakeBench(bench_live.Bench):
         async def start_brain(self):
-            self.server = type("S", (), {"close": lambda self: None})()
+            self.server = type("S", (), {"close": lambda self: None, "wait_closed": AsyncMock()})()
 
         async def run_one(self, mode, i, *_a, client="headless", **_k):
             seen.append((mode, client, i))

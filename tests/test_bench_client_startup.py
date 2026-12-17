@@ -61,3 +61,42 @@ def test_first_frame_hands_the_running_client_and_log_to_the_caller(bench, conne
         assert child is proc and active is session and log is proc.log and not log.closed
         proc.kill.assert_not_called()
         proc.wait.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error", [OSError, asyncio.CancelledError])
+def test_a_failed_benchmark_run_restores_both_factories_and_reaps_the_client(bench, monkeypatch, error):
+    from freefall.server import session
+
+    original = session.get_provider, session.get_decider, bench.cfg.provider
+    client = Mock(returncode=None, wait=AsyncMock())
+    s = Mock(stop=AsyncMock())
+    log = Mock()
+    monkeypatch.setattr(bench, "fixture_up", AsyncMock())
+    monkeypatch.setattr(bench, "client_up", AsyncMock(return_value=(client, s, log)))
+    monkeypatch.setattr(bench, "_measure", AsyncMock(side_effect=error("cancelled")))
+    with pytest.raises(error):
+        asyncio.run(
+            bench.run_one(
+                "planner", 1, bytes(40), 16000, (0, 1), live_provider="fake", planner="fake:fixture", timeout_s=2
+            )
+        )
+    assert (session.get_provider, session.get_decider, bench.cfg.provider) == original
+    s.stop.assert_awaited_once_with(False)
+    client.terminate.assert_called_once()
+    client.wait.assert_awaited_once()
+    log.close.assert_called_once()
+
+
+def test_startup_failure_restores_benchmark_dependencies(bench, monkeypatch):
+    from freefall.server import session
+
+    original = session.get_provider, session.get_decider, bench.cfg.provider
+    monkeypatch.setattr(bench, "fixture_up", AsyncMock())
+    monkeypatch.setattr(bench, "client_up", AsyncMock(side_effect=RuntimeError("not running")))
+    with pytest.raises(RuntimeError, match="not running"):
+        asyncio.run(
+            bench.run_one(
+                "planner", 1, bytes(40), 16000, (0, 1), live_provider="fake", planner="fake:fixture", timeout_s=2
+            )
+        )
+    assert (session.get_provider, session.get_decider, bench.cfg.provider) == original

@@ -69,3 +69,8 @@ import Testing
         #expect(ModelChoice.providerAfterChatGPTOff(previous: "gone") == ModelChoice.defaultProvider)
     }
 }
+
+@Test func localVisionDoesNotChooseTextOnlyGemma() {
+    #expect(ModelChoice.visionModel(["gemma3:270m", "gemma3:1b-it-q4_K_M"]) == nil)
+    #expect(ModelChoice.visionModel(["library/gemma3:1b", "gemma3:4b"]) == "gemma3:4b")
+}

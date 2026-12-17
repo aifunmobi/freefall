@@ -162,7 +162,7 @@ public struct LabelPill: View {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))
                     RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
                 }
-                .frame(width: 18, height: 18)
+                .frame(width: 18, height: 18).padding(3).contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop task")
@@ -224,8 +224,12 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                .lineLimit(2).truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 302, alignment: .leading)
+                .help(summary)
+            Text("Cancels in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
@@ -237,11 +241,12 @@ public struct ConfirmPill: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 34)
+        .frame(minHeight: 36)
+        .padding(.vertical, 2)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel("Freefall asks to \(summary). Cancels in \(secs) seconds")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
     }
@@ -263,7 +268,8 @@ struct PillTextButton: ButtonStyle {
             .font(Theme.Typography.label)
             .foregroundStyle(color)
             .padding(.horizontal, 9)
-            .frame(height: 22)
+            .frame(height: 26)
+            .fixedSize(horizontal: true, vertical: false)
             .background(Capsule().fill(filled ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07) : .clear))
             .contentShape(Capsule())
     }

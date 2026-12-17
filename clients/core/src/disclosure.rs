@@ -34,7 +34,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
         "anthropic" | "claude" => "Anthropic",
-        "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
+        "gemini" | "google" | "gemini-live" | "gemini-duplex" | "gemini-decision" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
@@ -272,6 +272,9 @@ mod tests {
             line(&c, &none),
             "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer"
         );
+        for spec in ["gemini-decision:fast", "gemini-duplex:live"] {
+            assert_eq!(recipient(spec, &none).as_deref(), Some("Google"));
+        }
         let off = created("openrouter:google/gemini-3.1-flash-lite", "local", "off", false);
         assert_eq!(
             line(&off, &none),

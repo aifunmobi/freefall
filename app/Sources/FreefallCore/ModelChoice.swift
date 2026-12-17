@@ -83,7 +83,12 @@ public enum ModelChoice {
         let names = pulled.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let local = BrainLaunch.provider(named: "Local").defaultModel
         if names.contains(local) { return local }
-        return names.first { n in visionHints.contains { n.lowercased().contains($0) } }
+        return names.first { name in
+            let lower = name.lowercased()
+            let tag = lower.split(separator: "/").last?.split(separator: "-").first
+            guard tag != "gemma3:1b", tag != "gemma3:270m" else { return false }
+            return visionHints.contains { lower.contains($0) }
+        }
     }
 
     /// Providers with a key, in the Settings order.

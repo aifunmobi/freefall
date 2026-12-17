@@ -166,6 +166,37 @@ private func watchState(_ mic: FakeMic) -> AppState {
     #expect(state.overlay.model.labelText == "Microphone unavailable")
 }
 
+@MainActor @Test(arguments: [false, true])
+func stopDiscardsPartialSpeechAndClosesTheMic(live: Bool) throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    if live { state.setLive(true) } else { state.startListening() }
+    #expect(state.listening || state.live)
+    mic.emit()
+    let late = mic.onChunk
+    if live { state.stop() } else { session.userStop() }  // same callback as double Escape
+    #expect(!state.listening && !state.live)
+    #expect(mic.stops == 1)
+    late?(Data([0, 0]))
+    state.stopListening()
+    #expect(mic.stops == 1)
+    #expect(state.overlay.model.state != .thinking)
+}
+
+@MainActor @Test func disconnectWhileRecordingCannotMoveAudioToAnotherSession() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    state.startListening()
+    state.status = .connecting  // do not reconnect during this test
+    session.events.disconnected("lost")
+    #expect(!state.listening)
+    #expect(mic.stops == 1)
+}
+
 // MARK: - Live
 
 @MainActor @Test func liveWarnsRecoversAndWarnsAgainOnANewStall() {

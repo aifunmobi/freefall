@@ -13,11 +13,12 @@ import asyncio
 import base64
 import json
 import ssl
+from contextlib import AbstractAsyncContextManager
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
 import certifi
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
@@ -73,9 +74,12 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
-        self._ws = None
-        self._cm = None
+        self._ws: ClientConnection | None = None
+        self._cm: AbstractAsyncContextManager[ClientConnection] | None = None
         self._lock = asyncio.Lock()
+        self._response_lock = asyncio.Lock()
+        self._responding = False
+        self._follow_up = False
         self._images: list[str] = []
         self._crops_since_full = 0
         self._seq = 0
@@ -113,24 +117,33 @@ class OpenAIRealtimeBackend:
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         url = self.url()
-        self._cm = connect(
+        if self._cm is not None:
+            await self.close()
+        cm = connect(
             url,
             ssl=ssl.create_default_context(cafile=certifi.where()),
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
             proxy=ws_proxy(url),
         )
-        self._ws = await self._cm.__aenter__()
-        await self._send(self.session_update(system, tools))
+        self._ws = await cm.__aenter__()
+        self._cm = cm
+        try:
+            await self._send(self.session_update(system, tools))
+        except BaseException:
+            await self.close()
+            raise
+        self._responding = self._follow_up = False
         self._images.clear()
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
 
     async def _send(self, payload: dict) -> None:
-        if self._ws is None:
-            raise ProviderError("Realtime WebSocket is not connected")
+        ws = self._ws
         async with self._lock:
-            await self._ws.send(json.dumps(payload))
+            if ws is None or self._ws is not ws:
+                raise ProviderError("Realtime WebSocket is not connected")
+            await ws.send(json.dumps(payload))
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
@@ -170,6 +183,24 @@ class OpenAIRealtimeBackend:
         self.frames_sent += 1
         return True
 
+    async def _request_response(self) -> None:
+        # Multiple tool results can arrive before the current reply ends.
+        # The default conversation supports one active response at a time.
+        async with self._response_lock:
+            if self._responding:
+                self._follow_up = True
+                return
+            await self._send({"type": "response.create"})
+            self._responding = True
+
+    async def _response_done(self, cancelled: bool) -> None:
+        async with self._response_lock:
+            self._responding = False
+            again, self._follow_up = self._follow_up, False
+            if again and not cancelled:
+                await self._send({"type": "response.create"})
+                self._responding = True
+
     async def send_text(self, text: str) -> None:
         await self._send(
             {
@@ -177,7 +208,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._request_response()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -186,18 +217,25 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._request_response()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        while True:
+        ws = self._ws
+        while ws is not None and ws is self._ws:
             try:
-                ev = json.loads(await self._ws.recv())
+                ev = json.loads(await ws.recv())
+                if ws is not self._ws:
+                    break
+                if not isinstance(ev, dict):
+                    raise ProviderError("Realtime returned an invalid event")
             except ConnectionClosed as exc:
                 yield LiveEvent("error", text=f"closed ({exc.code})")
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
+            if kind == "response.created":
+                self._responding = True
+            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
@@ -215,13 +253,18 @@ class OpenAIRealtimeBackend:
                     ev = ev.get("item") or {}
                     if ev.get("type") != "function_call" or ev.get("status") != "completed":
                         continue
-                try:
-                    args = json.loads(ev.get("arguments") or "{}")
-                except ValueError:
-                    args = {"_raw": ev.get("arguments")}
+                args = ev.get("arguments") or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        args = {"_raw": args}
+                if not isinstance(args, dict):
+                    args = {}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
                 resp = ev.get("response") or {}
+                await self._response_done(resp.get("status") in {"cancelled", "failed"})
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
@@ -229,9 +272,16 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
+                if err.get("code") == "conversation_already_has_active_response":
+                    self._responding = self._follow_up = True
+                    continue
+                self._responding = self._follow_up = False
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
 
+        yield LiveEvent("closed")
+
     async def close(self) -> None:
+        self._responding = self._follow_up = False
         cm, self._cm, self._ws = self._cm, None, None
         if cm is not None:
             try:

@@ -1407,3 +1407,79 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.parametrize("tail", ["notes", "Open notes", ""])
+def test_gemini_input_caption_finishes_with_the_whole_request(tail):
+    async def run():
+        b = GeminiLiveBackend(api_key="k")
+        b.session = StubGeminiSession(
+            [
+                {"serverContent": {"inputTranscription": {"text": "Open "}}},
+                {"serverContent": {"inputTranscription": {"text": tail, "finished": True}}},
+                {"serverContent": {"inputTranscription": {"text": "next", "finished": True}}},
+            ]
+        )
+        return [e.text async for e in b.events() if e.kind == "transcript_in" and e.final]
+
+    assert asyncio.run(run()) == ["Open notes" if tail else "Open ", "next"]
+
+
+@pytest.mark.parametrize("status,expected", [("completed", 1), ("cancelled", 0), ("failed", 0)])
+def test_realtime_tool_outputs_share_one_follow_up_after_an_active_response(status, expected):
+    import json
+    from unittest.mock import AsyncMock
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._ws.recv.side_effect = [
+            json.dumps({"type": "response.created"}),
+            json.dumps({"type": "response.output_text.delta", "delta": "working"}),
+            json.dumps({"type": "response.done", "response": {"status": status}}),
+        ]
+        events = b.events()
+        assert (await anext(events)).kind == "transcript_out"
+        await b.send_tool_result("call1", "test", {"ok": True})
+        await b.send_tool_result("call2", "test", {"ok": True})
+        assert b._ws.send.await_count == 2
+        while (await anext(events)).kind != "turn_complete":
+            pass
+        sent = [json.loads(call.args[0])["type"] for call in b._ws.send.await_args_list]
+        assert sent == ["conversation.item.create"] * 2 + ["response.create"] * expected
+        await events.aclose()
+
+    asyncio.run(run())
+
+
+def test_a_realtime_setup_failure_closes_the_socket_and_resets_the_session(monkeypatch):
+    cm = AsyncMock()
+    cm.__aenter__.return_value.send.side_effect = OSError("setup failed")
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="test")
+        with pytest.raises(OSError, match="setup failed"):
+            await b.connect("", [])
+        assert b._ws is None and b._cm is None
+        assert [e.kind async for e in b.events()] == ["closed"]
+        await b.close()
+        cm.__aexit__.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_closed_gemini_backend_cannot_send_audio_to_the_old_session():
+    from freefall.providers.base import ProviderError
+
+    async def run():
+        b = GeminiLiveBackend(api_key="test")
+        old = AsyncMock()
+        b.session = old
+        await b.close()
+        with pytest.raises(ProviderError, match="not connected"):
+            await b.send_audio(bytes(60), 16000)
+        old.send_audio.assert_not_awaited()
+        old.close.assert_awaited_once()
+
+    asyncio.run(run())

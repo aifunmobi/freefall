@@ -62,6 +62,18 @@ struct OverlayRootView: View {
     /// Quartz origin of this screen (global points, top-left).
     let origin: CGPoint
     let size: CGSize
+    @ViewState private var pillSize = CGSize(width: 600, height: 60)
+
+    /// Position using the measured content, so a short label stays next
+    /// to the pointer while both approval buttons stay on the same screen.
+    static func pillCenter(near center: CGPoint, pill: CGSize, screen: CGSize) -> CGPoint {
+        let dx = pill.width / 2 + 8, dy = pill.height / 2 + 8
+        let distance = Theme.Buddy.pillGap + pill.height / 2
+        let below = center.y + distance
+        let y = below + dy > screen.height ? center.y - distance : below
+        return CGPoint(x: min(screen.width - dx, max(dx, center.x)),
+                       y: min(screen.height - dy, max(dy, y)))
+    }
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
@@ -109,19 +121,27 @@ struct OverlayRootView: View {
                         .position(x: x, y: center.y)
                         .allowsHitTesting(false)
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
+            }
+            // Only the screen owning the tip gets the interactive pill.
+            // Hiding the companion must not hide a required confirmation.
+            if (model.visible || model.confirm != nil) && CGRect(origin: .zero, size: size).contains(tip) {
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
-                    .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .frame(width: min(600, max(0, size.width - 16)), height: 60)
+                    .position(Self.pillCenter(near: center, pill: pillSize, screen: size))
             }
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(PillFrameKey.self) { r in
-            model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            if !r.isNull {
+                if pillSize != r.size { pillSize = r.size }
+                model.pillRect = r.offsetBy(dx: origin.x, dy: origin.y)
+            } else if let old = model.pillRect, CGRect(origin: origin, size: size).contains(old.origin) {
+                model.pillRect = nil
+            }
         }
         .accessibilityHidden(model.confirm == nil)
     }

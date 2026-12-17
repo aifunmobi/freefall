@@ -165,10 +165,26 @@ public enum CommandParser {
     ].merging(DrawParser.aliases) { a, _ in a }
     static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
 
+    static func extraCommand(_ text: String) -> Bool {
+        guard let quote = text.first, quote == "\"" || quote == "'" else { return false }
+        var escaped = false
+        for i in text.indices.dropFirst() {
+            if text[i] == quote, !escaped {
+                let tail = text[text.index(after: i)...]
+                if tail.range(of: #"(?i)^[ \t;,]*(?:type|open|say|done|note|press|click|move|wait|scroll|drag)\b"#,
+                              options: .regularExpression) != nil { return true }
+            }
+            escaped = text[i] == "\\" && !escaped
+        }
+        return false
+    }
+
     static func unquote(_ text: String) -> String {
         let s = text.trimmingCharacters(in: .whitespaces)
         guard s.count >= 2, let f = s.first, f == s.last, f == "\"" || f == "'" else { return s }
-        let inner = Array(s.dropFirst().dropLast())
+        let value = String(s.dropFirst().dropLast())
+        if value.range(of: #"^[A-Za-z]:\\(?!\\)"#, options: .regularExpression) != nil { return value }
+        let inner = Array(value)
         var out = ""
         var i = 0
         while i < inner.count {
@@ -191,11 +207,7 @@ public enum CommandParser {
     }
 
     static func clean(_ line: String) -> String {
-        var s = line
-        for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
-            s = s.replacingOccurrences(of: a, with: b)
-        }
-        s = s.trimmingCharacters(in: .whitespaces)
+        var s = line.trimmingCharacters(in: .whitespaces)
         // strip one prefix: bullets, "1." / "1)", or backticks
         if let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
             s.removeSubrange(r)
@@ -208,7 +220,17 @@ public enum CommandParser {
         {
             s = String(s[..<open]) + " " + String(s[s.index(after: open)..<close])
         }
-        return s
+        let delimiters: [Character: Character] = ["“": "\"", "”": "\"", "„": "\"", "‘": "'", "’": "'"]
+        if let prefix = s.range(of: #"(?i)^(?:type|say|open|note|done)\s*(?::\s*)?(?:#\d+\s+)?"#, options: .regularExpression) {
+            let value = s[prefix.upperBound...]
+            if value.count >= 2, let first = value.first, let last = value.last {
+                let q = delimiters[first] ?? first
+                if (q == "\"" || q == "'") && q == (delimiters[last] ?? last) {
+                    return String(s[prefix]) + String(q) + value.dropFirst().dropLast() + String(q)
+                }
+            }
+        }
+        return String(s.map { delimiters[$0] ?? $0 })
     }
 
     static func isNumber(_ t: String) -> Bool {
@@ -288,6 +310,9 @@ public enum CommandParser {
             let quoted = r.count >= 2 && (r.first == "\"" || r.first == "'") && r.last == r.first
             if !quoted, verbWord.first?.isUppercase == true { return nil }
             if r.hasPrefix(":") { r = String(r.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            if r.first == "\"" || r.first == "'" {
+                guard r.count >= 2, r.first == r.last, !extraCommand(r) else { return bad("missing or misplaced closing quote") }
+            }
             let text = unquote(r)
             switch verb {
             case "type":
@@ -307,6 +332,11 @@ public enum CommandParser {
         }
 
         let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
+        let counts = ["move": 2, "double": 2, "drag": 4, "scroll": 4, "copy": 4, "inspect": 4, "wait": 1]
+        let unitMS = verb == "wait" && tokens.count == 2 && tokens[1].lowercased() == "ms"
+        if let count = counts[verb], tokens.count > count, !unitMS, nums(tokens, count) != nil {
+            return bad("unexpected arguments after \(verb)")
+        }
         let firstIsNum = tokens.first.map { $0.range(of: #"^-?\d"#, options: .regularExpression) != nil } ?? false
 
         switch verb {
@@ -350,11 +380,13 @@ public enum CommandParser {
             return ok(.copyRegion(x: v[0], y: v[1], w: v[2], h: v[3]))
         case "press":
             guard let first = tokens.first else { return bad("press needs KEY[+KEY]") }
+            if tokens.count > 1 && !rest.contains("+") { return bad("unexpected arguments after press") }
             let combo = rest.contains("+") ? Keys.parseCombo(rest.replacingOccurrences(of: " ", with: "")) : Keys.parseCombo(first)
             guard let keys = combo else { return bad("unknown key in '\(rest)'") }
             return ok(.press(keys: keys))
         case "hold", "release":
             guard let first = tokens.first else { return bad("\(verb) needs KEY") }
+            if tokens.count > (first.lowercased() == "mouse" ? 2 : 1) { return bad("unexpected arguments after \(verb)") }
             if first.lowercased() == "mouse" {
                 if verb == "release" { return ok(.releaseMouse) }
                 let b = tokens.count > 1 ? tokens[1].lowercased() : "left"
@@ -429,6 +461,7 @@ extension CommandParser {
             if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
             let quoted = tail.count >= 2 && (tail.first == "\"" || tail.first == "'") && tail.last == tail.first
             guard quoted else { return bad("type #N needs quoted text: type #N \"text\"") }
+            if extraCommand(tail) { return bad("unexpected text after closing quote") }
             let text = unquote(tail)
             if text.isEmpty { return bad("type needs text") }
             if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }

@@ -8,6 +8,7 @@ sizes and timestamps. Typed text is stored, so treat runs/ as private.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import uuid
@@ -16,7 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .clock import SessionClock
+from .clock import ActionTiming, SessionClock
 
 
 class Telemetry:
@@ -54,7 +55,33 @@ class RunRecordError(ValueError):
         self.unterminated = unterminated
 
 
-def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
+def _validate_replay(record: dict[str, Any], line: int) -> None:
+    """Check fields used for formatting before printing any partial replay."""
+
+    def timestamp(value: object) -> bool:
+        try:
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    kind = record["type"]
+    if kind in ("turn", "run_done") and not timestamp(record.get("t")):
+        raise RunRecordError(line, f"invalid {kind} timestamp")
+    if kind == "turn" and any(type(record.get(k)) is not int for k in ("turn", "frame_seq")):
+        raise RunRecordError(line, "invalid turn number or frame sequence")
+    if kind == "run_done" and not isinstance(record.get("status"), str):
+        raise RunRecordError(line, "missing or invalid run status")
+    if kind == "turn_done" and record.get("text") is not None and not isinstance(record["text"], str):
+        raise RunRecordError(line, "invalid turn text")
+    if kind == "timing":
+        if not isinstance(record.get("command"), str) or any(type(record.get(k)) is not int for k in ("turn", "index")):
+            raise RunRecordError(line, "missing or invalid command timing")
+        for key in ActionTiming.__dataclass_fields__:
+            if key.endswith("_t") and record.get(key) is not None and not timestamp(record[key]):
+                raise RunRecordError(line, f"invalid timing field {key}")
+
+
+def iter_run(path: str | Path, *, for_replay: bool = False) -> Iterator[dict[str, Any]]:
     """Read events in order, identifying a possibly interrupted final write."""
     path = Path(path)
     if path.exists() and not path.is_file():
@@ -81,10 +108,12 @@ def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
                 ) from None
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 raise RunRecordError(lineno, "invalid JSON record", unterminated=unterminated) from None
             if not isinstance(record, dict) or not isinstance(record.get("type"), str):
                 raise RunRecordError(lineno, "expected an event object with a string type")
+            if for_replay:
+                _validate_replay(record, lineno)
             yield record
 
 

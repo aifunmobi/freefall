@@ -90,3 +90,31 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_literal_quotes_and_absolute_drive_paths_survive_roundtrip():
+    from freefall.commands import quote
+
+    for value in ["It’s „gut“", "‘Notes’", r"C:\new\temp", "a\nb\tc", 'a "quoted" name']:
+        assert cmd("type " + quote(value)).args["text"] == value
+    assert cmd("type “It’s excellent”").args["text"] == "It’s excellent"
+    assert cmd(r'type "C:\new\temp"').args["text"] == r"C:\new\temp"
+
+
+def test_never_drop_or_type_a_second_command():
+    for line in [
+        "move 1 2 click 3 4",
+        "double 1 2 wait 10",
+        "drag 1 2 3 4 click 4 5",
+        "scroll 1 2 0 1 wait 2",
+        "wait 200 press return",
+        "press tab press return",
+        "hold shift click 1 2",
+        "release all wait 3",
+        'open "Notes"wait 50',
+        'type "hello" press return',
+        'type "a" type "b"',
+        'type #1 "a" open "b"',
+    ]:
+        assert isinstance(parse_line(line), Rejected), line
+    assert cmd(r'type "the \"type\" command"').args["text"] == 'the "type" command'

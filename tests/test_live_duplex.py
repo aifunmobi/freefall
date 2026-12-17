@@ -601,3 +601,83 @@ def test_gemini_live_1_keeps_the_servers_own_interrupts():
     live1, _ = backend(sock, model="gemini-live-1")
     duplex, _ = backend(FakeSocket())
     assert duplex.full_duplex is True and live1.full_duplex is False
+
+
+def test_reconnect_without_waiting_for_close_and_keep_batched_step():
+    async def run():
+        first = FakeSocket([{"event_type": "interaction.requires_reconnection"}])
+        step = dict(type="function_call", name="say", id="step", call_id="call", arguments=json.dumps({"text": "hi"}))
+        second = FakeSocket(
+            [
+                {
+                    "events": [
+                        {"event_type": "interaction.connected"},
+                        {"event_type": "step.start", "step": step},
+                        {"event_type": "interaction.completed"},
+                    ]
+                }
+            ],
+            created=False,
+        )
+        b, conn = backend(first, second)
+        await b.connect("", TOOLS)
+        try:
+            async with asyncio.timeout(2):
+                events = [e async for e in b.events()]
+            assert len(conn.calls) == 2
+            assert [e.kind for e in events] == ["tool_call", "closed"]
+            assert events[0].args == {"text": "hi"} and events[0].call_id == "call"
+        finally:
+            await b.close()
+
+    asyncio.run(run())
+
+
+def test_live_model_resource_name_has_the_same_fallbacks():
+    from freefall.live import fallbacks
+
+    for spec in ["gemini-live:gemini-live-1", "gemini-duplex:gemini-live-duplex-1"]:
+        assert fallbacks(spec) and fallbacks(spec) == fallbacks(spec.replace(":", ":models/"))
+
+
+def test_duplex_media_waits_for_server_acknowledgement_on_reconnect():
+    async def run():
+        first = FakeSocket()
+        second = FakeSocket(created=False)
+        b, _ = backend(first, second)
+        await b.connect("", TOOLS)
+        try:
+            async with asyncio.timeout(2):
+                reconnect = asyncio.create_task(b._reconnect())
+                while not second.sent:
+                    await asyncio.sleep(0)
+                audio = asyncio.create_task(b.send_audio(bytes(60), 16000))
+                await asyncio.sleep(0)
+                assert not audio.done()
+                assert second.kinds() == ["interaction.connect"]
+                second.q.put_nowait(json.dumps({"event_type": "interaction.connected"}))
+                assert await reconnect
+                await audio
+                assert second.kinds()[:2] == ["interaction.connect", "input.audio.append"]
+        finally:
+            await b.close()
+
+    asyncio.run(run())
+
+
+def test_duplex_failed_reattach_drops_replacement_socket_and_releases_senders():
+    async def run():
+        first = FakeSocket()
+        second = FakeSocket([{"event_type": "error", "error": "service unavailable"}], created=False)
+        b, _ = backend(first, second)
+        await b.connect("", TOOLS)
+        try:
+            assert not await b._reconnect()
+            assert b._cm is None and b._ws is None
+            async with asyncio.timeout(1):
+                with pytest.raises(ia.ProviderError, match="not connected"):
+                    await b.send_audio(bytes(20), 16000)
+        finally:
+            await b.close()
+
+    asyncio.run(run())

@@ -96,3 +96,38 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@Test func disconnectedTasksAreTerminalAndCompletedHistoryIsUnchanged() {
+    var tasks = [TaskRecord]()
+    let start = Date(timeIntervalSince1970: 10)
+    for state in ["done", "active", "queued"] {
+        TaskBook.update(TaskUpdated(taskID: state, state: state, title: state), session: "old",
+                        mode: "dry-run", in: &tasks, now: start)
+    }
+    TaskBook.finishDisconnected(&tasks, now: start.addingTimeInterval(5))
+    TaskBook.finishDisconnected(&tasks, now: start.addingTimeInterval(10))
+    #expect(tasks.map(\.state) == ["stopped", "stopped", "done"])
+    #expect(tasks.map(\.duration) == [5, 5, 0])
+}
+
+@Test func historyDistinguishesPreviewAndFailureFromActualInput() {
+    #expect(Step.words(for: "click 10 20", dryRun: true) == "Dry run · click 10 20")
+    #expect(Step.words(for: "click 10 20", succeeded: false) == "Failed · click 10 20")
+    #expect(Step.words(for: "click 10 20") == "Clicked")
+}
+
+@Test func legacyDryRunsShowThePreviewAndUseTheLastActiveTime() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let start = Date(timeIntervalSince1970: 1234)
+    let old = TaskRecord(id: "legacy", title: "Click the tab", state: "active", started: start, mode: "dry-run",
+                         notes: ["I clicked the tab."], steps: [Step(id: "c1", line: "click 10 20", text: "Clicked", status: .done)])
+    try JSONEncoder().encode([old]).write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(4)], ofItemAtPath: file.path)
+    let loaded = try #require(HistoryStore.load(from: file).first)
+    #expect(loaded.state == "stopped" && loaded.duration == 4)
+    #expect(loaded.previewNotice?.contains("No clicks") == true)
+    #expect(loaded.displayTitle.hasPrefix("Dry run"))
+    #expect(loaded.steps.first?.text == "Dry run · click 10 20")
+    #expect(loaded.title == old.title && loaded.notes == old.notes)
+}

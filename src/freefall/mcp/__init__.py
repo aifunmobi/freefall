@@ -53,6 +53,11 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+# Queries are local and read-only. An action may instead be waiting on a
+# human confirmation or a provider, and must never be retried automatically.
+QUERY_TIMEOUT_S = 10.0
+
+
 class Bridge:
     def __init__(self):
         self.local = None
@@ -84,7 +89,8 @@ class Bridge:
             conn = await self._open_windows(path)
         else:
             try:
-                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+                async with asyncio.timeout(5):
+                    reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
                 conn = reader, writer, None
             except (FileNotFoundError, ConnectionRefusedError):
                 pass
@@ -94,9 +100,15 @@ class Bridge:
             if token is not None:
                 request["token"] = token
             try:
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
+                timeout = QUERY_TIMEOUT_S if op in {"observe", "tasks", "task_status"} else None
+                async with asyncio.timeout(timeout):
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    await writer.drain()
+                    response = json.loads(await reader.readline())
+                if not isinstance(response, dict):
+                    raise ValueError("Invalid response from the Freefall brain")
+            except TimeoutError:
+                raise TimeoutError(f"Timed out waiting for the Freefall brain ({op})") from None
             finally:
                 writer.close()
             if token is not None and response.get("error") == "unauthorized":

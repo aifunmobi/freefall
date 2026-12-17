@@ -85,7 +85,9 @@ class GeminiLiveBackend:
         self.frames_sent = 0
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
-        self.session = GeminiLiveSession(
+        if self.session is not None:
+            await self.close()
+        session = GeminiLiveSession(
             model=self.model,
             api_key=self._key,
             base_url=self.base_url,
@@ -93,7 +95,13 @@ class GeminiLiveBackend:
             system_instruction=system,
             tools=tools,
         )
-        await self.session.connect()
+        await session.connect()
+        self.session = session
+
+    def _connected(self) -> GeminiLiveSession:
+        if self.session is None:
+            raise ProviderError("Gemini Live session is not connected")
+        return self.session
 
     @property
     def reconnects(self) -> int:
@@ -108,22 +116,23 @@ class GeminiLiveBackend:
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         chunk = resample_pcm16(pcm, rate, self.audio_rate)
-        await self.session.send_audio(chunk, sample_rate=self.audio_rate)
+        await self._connected().send_audio(chunk, sample_rate=self.audio_rate)
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
-        ok = await self.session.send_frame(frame, wait=False)
+        ok = await self._connected().send_frame(frame, wait=False)
         if ok:
             self.frames_sent += 1
         return ok
 
     async def send_text(self, text: str) -> None:
-        await self.session.send_text(text)
+        await self._connected().send_text(text)
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
-        await self.session.send_tool_response([{"id": call_id, "name": name, "response": result}])
+        await self._connected().send_tool_response([{"id": call_id, "name": name, "response": result}])
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        s = self.session
+        s = self._connected()
+        caption = ""
         while True:
             try:
                 msg = await s.recv_message()
@@ -148,12 +157,25 @@ class GeminiLiveBackend:
                     yield LiveEvent("tool_cancel", args={"ids": ids})
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
-                yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
+                active = va.get("type") == "ACTIVITY_START"
+                if active:
+                    caption = ""
+                yield LiveEvent("activity", active=active)
             sc = msg.get("serverContent")
             if isinstance(sc, dict):
                 tx = sc.get("inputTranscription")
-                if isinstance(tx, dict) and tx.get("text"):
-                    yield LiveEvent("transcript_in", text=tx["text"], final=bool(tx.get("finished")))
+                if isinstance(tx, dict):
+                    # Gemini sends deltas even on its last event. The agent
+                    # treats a final caption as the complete utterance.
+                    delta = tx.get("text") or ""
+                    if tx.get("finished"):
+                        final = delta if delta.startswith(caption) else caption + delta
+                        caption = ""
+                        if final:
+                            yield LiveEvent("transcript_in", text=final, final=True)
+                    elif delta:
+                        caption += delta
+                        yield LiveEvent("transcript_in", text=delta)
                 # Text riding on the interrupted message is the tail of the
                 # reply just cut off. LiveAgent clears its reply on
                 # "interrupted", so yielding that tail after it would open the
@@ -175,14 +197,16 @@ class GeminiLiveBackend:
                 if isinstance(out, dict) and out.get("text") and not interrupted:
                     yield LiveEvent("transcript_out", text=out["text"])
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
+                    caption = ""
                     yield LiveEvent("turn_complete")
             meta = msg.get("usageMetadata")
             if isinstance(meta, dict):
                 yield LiveEvent("usage", usage=usage_from(meta))
 
     async def close(self) -> None:
-        if self.session is not None:
-            await self.session.close()
+        session, self.session = self.session, None
+        if session is not None:
+            await session.close()
 
 
 def create(model: str, config, **kw) -> GeminiLiveBackend:

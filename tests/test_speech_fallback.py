@@ -221,3 +221,48 @@ def test_typed_text_is_unchanged_by_the_spoken_path():
 def test_a_bad_spoken_flag_is_refused(data):
     with pytest.raises(ValueError):
         _receive(data)
+
+
+def test_audio_rejection_carries_its_own_recording_id():
+    import json
+
+    async def run():
+        s = Session(Config(stt="off"))
+        events = []
+
+        async def emit(kind, **data):
+            events.append(data)
+
+        s.emit = emit
+        await s.receive(json.dumps({"type": "input.audio.end", "id": "evt_empty", "data": {}}))
+        s.transcription = asyncio.create_task(asyncio.sleep(30))
+        await s.receive(json.dumps({"type": "input.audio.end", "id": "evt_busy", "data": {}}))
+        await s.close()
+        assert [(e["code"], e["audio_id"]) for e in events if "code" in e] == [
+            ("audio_empty", "evt_empty"),
+            ("audio_busy", "evt_busy"),
+        ]
+
+    asyncio.run(run())
+
+
+def test_fallback_identifies_the_original_audio_end(monkeypatch):
+    import json
+
+    _route(monkeypatch, _Raises(SpeechOff()), downloaded=None)
+
+    async def run():
+        s = Session(Config(stt="off"))
+        events = []
+
+        async def emit(kind, **data):
+            events.append(data)
+
+        s.emit = emit
+        s.audio.extend(VOICED)
+        await s.receive(json.dumps({"type": "input.audio.end", "id": "evt_a", "data": {}}))
+        await s.transcription
+        await s.close()
+        assert events[0]["speech_fallback"] and events[0]["audio_id"] == "evt_a"
+
+    asyncio.run(run())

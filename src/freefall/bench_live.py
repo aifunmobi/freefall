@@ -38,10 +38,17 @@ import wave
 from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from .audio.sources import resample
 from .config import Config
 from .console import pad
+
+if TYPE_CHECKING:
+    from websockets.asyncio.server import Server
+
+    from .server import Hub
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
 REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
@@ -160,9 +167,10 @@ class Bench:
         self.fixture = fixture
         self.out_dir = out_dir
         self.log = log
-        self.hub = None
+        self.hub: Hub | None = None
         self.port = 0
-        self.server = None
+        self.server: Server | None = None
+        self.planner_scripts: list[str] = []
 
     async def read_label(self, ident: str) -> str:
         p = await asyncio.create_subprocess_exec(
@@ -231,7 +239,12 @@ class Bench:
 
         self.hub = Hub(self.cfg)
         self.server = await serve(self.hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None])
-        self.port = self.server.sockets[0].getsockname()[1]
+        sock = next(iter(self.server.sockets), None)
+        if sock is None:
+            self.server.close()
+            await self.server.wait_closed()
+            raise RuntimeError("benchmark server did not bind a port")
+        self.port = sock.getsockname()[1]
 
     async def fixture_up(self) -> None:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
@@ -267,6 +280,8 @@ class Bench:
         return args
 
     async def client_up(self, log_path: Path, client: str = "headless"):
+        if self.hub is None:
+            raise RuntimeError("start the benchmark brain before the client")
         before = set(self.hub.sessions)
         async with AsyncExitStack() as startup:
             fh = startup.enter_context(log_path.open("w", encoding="utf-8"))
@@ -329,24 +344,70 @@ class Bench:
     ) -> RunResult:
         import freefall.server.session as session_mod
 
-        from .telemetry import Telemetry, read_run
-
         r = RunResult(mode, i, client)
         counter = {"calls": 0, "images": 0}
-        orig = session_mod.get_decider
-        session_mod.get_decider = lambda spec, cfg: CountingDecider(orig(spec, cfg), counter)
-        orig_provider = session_mod.get_provider
-        if planner.startswith("fake:fixture"):
-            from .providers.fake import FakeProvider
-
-            session_mod.get_provider = lambda spec, cfg: FakeProvider("fixture", script=self.planner_scripts)
-        self.cfg.provider = planner
+        if mode not in ("planner", "live"):
+            raise ValueError("unknown benchmark mode")
         await self.fixture_up()
         tag = mode if client == "headless" else f"{mode}-{client}"
-        proc, s, fh = await self.client_up(self.out_dir / f"freefall-{tag}-{i}.log", client)
+        # Keep the temporary factories scoped even when startup is cancelled,
+        # the capture guard trips or writing the report fails.
+        async with AsyncExitStack() as cleanup:
+            orig = session_mod.get_decider
+            cleanup.enter_context(
+                patch.object(session_mod, "get_decider", lambda spec, cfg: CountingDecider(orig(spec, cfg), counter))
+            )
+            if planner.startswith("fake:fixture"):
+                from .providers.fake import FakeProvider
+
+                cleanup.enter_context(
+                    patch.object(
+                        session_mod,
+                        "get_provider",
+                        lambda spec, cfg: FakeProvider("fixture", script=self.planner_scripts),
+                    )
+                )
+            cleanup.enter_context(patch.object(self.cfg, "provider", planner))
+            proc, s, fh = await self.client_up(self.out_dir / f"freefall-{tag}-{i}.log", client)
+            cleanup.callback(fh.close)
+
+            async def reap() -> None:
+                if proc.returncode is not None:
+                    r.notes.append(f"freefall exited early with code {proc.returncode}")
+                    return
+                with suppress(ProcessLookupError):
+                    proc.terminate()
+                try:
+                    async with asyncio.timeout(5):
+                        await proc.wait()
+                except TimeoutError:
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+
+            cleanup.push_async_callback(reap)
+            cleanup.push_async_callback(s.stop, False)
+            return await self._measure(r, s, tag, pcm, rate, span, counter, live_provider, planner, timeout_s)
+
+    async def _measure(
+        self,
+        r: RunResult,
+        s,
+        tag: str,
+        pcm: bytes,
+        rate: int,
+        span: tuple[float, float],
+        counter: dict,
+        live_provider: str,
+        planner: str,
+        timeout_s: float,
+    ) -> RunResult:
+        from .telemetry import Telemetry, read_run
+
+        mode, i = r.mode, r.run
         tele = None
         guard = None
-        watchdog = None
+        watchdog = audio = None
         try:
             guard = await assert_private(s)
             watchdog = asyncio.create_task(guard_watchdog(s, guard))
@@ -405,9 +466,9 @@ class Bench:
                 (self.out_dir / f"trace-{tag}-{i}.json").write_text(
                     json.dumps(agent.trace, indent=1, default=str), encoding="utf-8"
                 )
-                audio.cancel()
-                await asyncio.gather(audio, return_exceptions=True)
             else:
+                if tele is None or tele.path is None:
+                    raise RuntimeError("missing benchmark telemetry")
                 if s.job:
                     await asyncio.wait({s.job}, timeout=1)
                 tele.close()
@@ -443,11 +504,12 @@ class Bench:
             r.guard_tripped = str(exc)
             r.notes.append(f"GuardTripped: {exc}")
         finally:
-            if watchdog is not None:
-                watchdog.cancel()
-                await asyncio.gather(watchdog, return_exceptions=True)
-            session_mod.get_decider = orig
-            session_mod.get_provider = orig_provider
+            tasks = [t for t in (audio, watchdog) if t is not None]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if tele is not None:
+                tele.close()
             if s.live is not None:
                 await s.live_stop()
             if guard is not None:
@@ -457,18 +519,6 @@ class Bench:
                     f"worst={guard.worst:.3%} sizes={sorted(guard.by_size)}"
                 )
                 (self.out_dir / f"guard-{tag}-{i}.json").write_text(json.dumps(guard.log), encoding="utf-8")
-            await s.stop(False)
-            if proc.returncode is not None:
-                r.notes.append(f"freefall exited early with code {proc.returncode}")
-            try:
-                proc.terminate()
-                async with asyncio.timeout(5):
-                    await proc.wait()
-            except ProcessLookupError:
-                pass  # already gone; reported above
-            except TimeoutError:
-                proc.kill()
-            fh.close()
         return r
 
 
@@ -694,7 +744,9 @@ async def bench_live(args, cfg: Config) -> int:
                 await asyncio.sleep(args.pause)
     finally:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
-        bench.server.close()
+        if bench.server is not None:
+            bench.server.close()
+            await bench.server.wait_closed()
     print()
     print(table(results))
     out = out_dir / "results.json"

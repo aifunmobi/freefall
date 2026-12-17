@@ -38,10 +38,11 @@ import json
 import ssl
 import time
 from io import BytesIO
+from contextlib import AbstractAsyncContextManager
 from typing import Any, AsyncIterator, Callable, Sequence
 
 import certifi
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
@@ -99,8 +100,8 @@ def fit_frame(frame: Frame, max_edge: int = MAX_EDGE) -> bytes:
         return frame.jpeg
     from PIL import Image
 
-    with Image.open(BytesIO(frame.jpeg)) as im:
-        im = im.convert("RGB")
+    with Image.open(BytesIO(frame.jpeg)) as source:
+        im = source.convert("RGB")
         im.thumbnail((max_edge, max_edge))
         buf = BytesIO()
         im.save(buf, "JPEG", quality=80)
@@ -142,9 +143,11 @@ class GeminiInteractionsBackend:
         self.voice = voice
         self._clock = clock
         self._connect = connector
-        self._cm = None
-        self._ws = None
+        self._cm: AbstractAsyncContextManager[ClientConnection] | None = None
+        self._ws: ClientConnection | None = None
         self._lock = asyncio.Lock()
+        self._ready = asyncio.Event()
+        self._ready.set()
         self._keepalive: asyncio.Task | None = None
         self._last_audio = -1e9
         self._closed = False
@@ -175,59 +178,93 @@ class GeminiInteractionsBackend:
 
     async def _open(self) -> None:
         ctx = ssl.create_default_context(cafile=certifi.where()) if self.url.startswith("wss://") else None
-        self._cm = self._connect(
+        cm = self._connect(
             self.url,
             ssl=ctx,
             additional_headers={"x-goog-api-key": self._key},
             max_size=16 << 20,
             proxy=ws_proxy(self.url),
         )
-        self._ws = await self._cm.__aenter__()
+        ws = await cm.__aenter__()
+        if self._closed:
+            await cm.__aexit__(None, None, None)
+            raise ProviderError("Gemini Live stopped during connection")
+        self._cm, self._ws = cm, ws
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        if self._cm is not None:
+            await self.close()
         self._system, self._tools = system, tuple(tools)
         self._closed = False
-        await self._open()
+        self._pending.clear()
+        self._said.clear()
+        self._usage_seen = Usage()
+        self.interaction_id = None
+        self._ready.clear()
         try:
-            await self._send(create_event(self.model, system, tools, thinking=self.thinking, voice=self.voice))
+            await self._open()
+            await self._send(
+                create_event(self.model, system, tools, thinking=self.thinking, voice=self.voice), setup=True
+            )
             await self._await_created()
         except BaseException:
             await self.close()
             raise
+        finally:
+            self._ready.set()
         self._keepalive = asyncio.create_task(self._keep_alive())
 
     async def _await_created(self, timeout: float = 30.0) -> None:
+        ws = self._ws
         async with asyncio.timeout(timeout):
-            while True:
+            while not self._closed and ws is not None and ws is self._ws:
                 try:
-                    raw = await self._ws.recv()
+                    raw = await ws.recv()
+                    if self._closed or self._ws is not ws:
+                        break
                 except ConnectionClosed as exc:
                     raise self._closed_error(exc) from None
-                for ev in self._decode(raw):
+                batch = self._decode(raw)
+                for index, ev in enumerate(batch):
                     kind = ev.get("event_type")
                     if kind == "error":
                         raise ProviderError(f"Gemini Live setup error: {self._error_text(ev)}")
                     if kind in ("interaction.created", "interaction.connected"):
                         self.interaction_id = ev.get("interaction_id") or self.interaction_id
+                        self._pending.extend(batch[index + 1 :])
                         return
                     self._pending.append(ev)  # early output, delivered by events()
+        raise ProviderError("Gemini Live stopped during setup")
 
     async def _reconnect(self) -> bool:
         """Server drained the stream leg: attach again to the same interaction."""
         if not self.interaction_id or self._closed:
             return False
+        self._ready.clear()
         old, self._cm, self._ws = self._cm, None, None
-        if old is not None:
-            try:
-                await old.__aexit__(None, None, None)
-            except Exception:
-                pass
         try:
+            if old is not None:
+                try:
+                    await old.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            if self._closed:
+                return False
             await self._open()
-            await self._send({"event_type": "interaction.connect", "id": self.interaction_id})
+            await self._send({"event_type": "interaction.connect", "id": self.interaction_id}, setup=True)
             await self._await_created()
-        except Exception:
+        except BaseException as exc:
+            cm, self._cm, self._ws = self._cm, None, None
+            if cm is not None:
+                try:
+                    await cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            if not isinstance(exc, Exception):
+                raise
             return False
+        finally:
+            self._ready.set()
         self.reconnects += 1
         return True
 
@@ -239,6 +276,8 @@ class GeminiInteractionsBackend:
 
     def _error_text(self, ev: dict) -> str:
         err = ev.get("error") or {}
+        if not isinstance(err, dict):
+            return redact(str(err), (self._key,))[:300]
         text = str(err.get("code") or "") + (": " + str(err.get("message")) if err.get("message") else "")
         return redact(text.strip(": ") or "error", (self._key,))[:300]
 
@@ -247,21 +286,25 @@ class GeminiInteractionsBackend:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
         data = json.loads(raw)
-        events = data.get("events") if isinstance(data, dict) and isinstance(data.get("events"), list) else [data]
+        events = data.get("events") if isinstance(data, dict) else None
+        if not isinstance(events, list):
+            events = [data]
         return [e for e in events if isinstance(e, dict)]
 
-    async def _send(self, payload: dict) -> None:
-        if self._ws is None:
-            if self._closed:
-                raise ProviderError("Gemini Live WebSocket is not connected")
-            for _ in range(50):  # a reconnect is in progress
-                await asyncio.sleep(0.1)
-                if self._ws is not None or self._closed:
-                    break
-            if self._ws is None:
-                raise ProviderError("Gemini Live WebSocket is not connected")
+    async def _send(self, payload: dict, *, setup: bool = False) -> None:
+        # A newly opened socket is not ready for media until the server
+        # acknowledges interaction.create or interaction.connect.
+        if not setup:
+            try:
+                async with asyncio.timeout(5):
+                    await self._ready.wait()
+            except TimeoutError:
+                raise ProviderError("Gemini Live connection timed out") from None
+        ws = self._ws
         async with self._lock:
-            await self._ws.send(json.dumps(payload, separators=(",", ":")))
+            if self._closed or ws is None or ws is not self._ws:
+                raise ProviderError("Gemini Live WebSocket is not connected")
+            await ws.send(json.dumps(payload, separators=(",", ":")))
         self.last_send_at = self._clock()
 
     async def _keep_alive(self) -> None:
@@ -330,11 +373,22 @@ class GeminiInteractionsBackend:
                     yield LiveEvent("closed")
                     return
                 batch = self._decode(raw)
+            reconnect = False
             for ev in batch:
+                if ev.get("event_type") == "interaction.requires_reconnection":
+                    reconnect = True
+                    continue
                 for out in self._map(ev, sources):
                     yield out
                     if out.kind == "closed":
                         return
+            # Reattach on the server's request, even if it keeps the old
+            # socket open. First deliver any other output in that batch.
+            if reconnect and not await self._reconnect():
+                if not self._closed:
+                    yield LiveEvent("error", text="Gemini Live could not reconnect")
+                yield LiveEvent("closed")
+                return
 
     def _map(self, ev: dict, sources: dict[str, str]) -> list[LiveEvent]:
         kind = ev.get("event_type", "")
@@ -353,20 +407,13 @@ class GeminiInteractionsBackend:
                     "tool_call",
                     call_id=str(ev.get("call_id") or ev.get("id") or ""),
                     name=ev.get("name", ""),
-                    args=args or {},
+                    args=args if isinstance(args, dict) else {},
                 )
             ]
         if kind == "step.start":
-            step = ev.get("step") or {}
-            if step.get("type") == "function_call":
-                return [
-                    LiveEvent(
-                        "tool_call",
-                        call_id=str(step.get("id", "")),
-                        name=step.get("name", ""),
-                        args=step.get("arguments") or {},
-                    )
-                ]
+            step = ev.get("step")
+            if isinstance(step, dict) and step.get("type") == "function_call":
+                return self._map({**step, "event_type": "function_call"}, sources)
             return []
         if kind == "output.transcript.start":
             tid, src = str(ev.get("transcript_id", "")), ev.get("source", "")
@@ -419,6 +466,9 @@ class GeminiInteractionsBackend:
 
     async def close(self) -> None:
         self._closed = True
+        self._ready.set()
+        self._pending.clear()
+        self._said.clear()
         if self._keepalive is not None:
             self._keepalive.cancel()
             await asyncio.gather(self._keepalive, return_exceptions=True)

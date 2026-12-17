@@ -100,6 +100,8 @@ def _notes_problem(path: Path) -> str:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return ""
+    except UnicodeDecodeError:
+        return "is not valid UTF-8"
     except OSError as exc:
         return f"cannot be read ({exc.strerror or type(exc).__name__})"
     if not text.strip():
@@ -117,7 +119,7 @@ def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return f"cannot be opened ({exc})"
     try:

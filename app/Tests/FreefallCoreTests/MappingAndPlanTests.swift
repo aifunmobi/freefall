@@ -91,6 +91,10 @@ import Testing
         // emoji are 2 UTF-16 units and must not be split
         let e = try EventPlanner.plan(.type(text: String(repeating: "\u{1F600}", count: 11)), mapping: nil, held: &held)
         #expect(e.map { $0.text?.utf16.count ?? 0 } == [20, 2])
+        let long = "a" + String(repeating: "\u{0301}", count: 40)
+        let parts = try EventPlanner.plan(.type(text: long), mapping: nil, held: &held).compactMap(\.text)
+        #expect(parts.map { $0.utf16.count } == [20, 20, 1])
+        #expect(parts.joined() == long)
     }
 
     @Test func scrollDirection() throws {

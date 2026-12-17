@@ -125,7 +125,7 @@ class Executor:
                 if count is not None and count() != before:
                     res.error = "typing interrupted by user input"
                     break
-            if ev.kind == "key_down" and ev.key not in self.held.keys:
+            if ev.kind == "key_down" and ev.key is not None and ev.key not in self.held.keys:
                 self.held.keys.append(ev.key)
             elif ev.kind == "key_up" and ev.key in self.held.keys:
                 self.held.keys.remove(ev.key)
@@ -151,17 +151,29 @@ class Executor:
         lets go. A `release all` line from the planner is planned like any
         line and lets go where the pointer is."""
         back = self.pressed_at if self.held.button else None
-        self.pressed_at = None
-        evs = release_all(self.held)
+        # Plan from a copy. An OS error must not make us forget an input
+        # that still needs releasing during the outer cleanup.
+        evs = release_all(deepcopy(self.held))
         if back is not None:
             x, y = back
             evs = [OSEvent("mouse_drag", x, y, button=evs[0].button)] + [
                 OSEvent("mouse_up", x, y, button=e.button) if e.kind == "mouse_up" else e for e in evs
             ]
-            self.pointer = back
+        posted = []
         for ev in evs:
             try:
                 self.backend.post(ev)
             except Exception:
-                pass
-        return evs
+                # Still let go of the other keys. Keep failed releases for
+                # the next cleanup attempt and never advertise them as sent.
+                self.killswitch.trigger("could not release held input")
+                continue
+            posted.append(ev)
+            if ev.kind == "mouse_drag":
+                self.pointer = back
+            elif ev.kind == "mouse_up":
+                self.held.button = None
+                self.pressed_at = None
+            elif ev.kind == "key_up" and ev.key in self.held.keys:
+                self.held.keys.remove(ev.key)
+        return posted

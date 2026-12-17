@@ -21,14 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-try:
-    import fcntl
-except ImportError:  # Windows: msvcrt.locking below instead
-    fcntl = None
-try:
-    import msvcrt
-except ImportError:  # macOS and Linux: fcntl.flock above
-    msvcrt = None
+from .._file_locks import fcntl, msvcrt
 
 FILE_NAME = "acting.lock"
 MESSAGE = (
@@ -75,7 +68,7 @@ def _try_lock(fd: int) -> bool:
         except OSError:
             return False
         return True
-    return True  # no lock call on this system
+    raise LockUnavailable(OSError("file locking is unavailable"))
 
 
 @contextmanager

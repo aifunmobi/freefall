@@ -100,7 +100,11 @@ TOOLS = [
         {
             "type": "object",
             "properties": {
-                "lines": {"type": "array", "items": {"type": "string"}, "description": "One draw line per item."}
+                "lines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": f"One draw line per item, at most {ACT_LINE_LIMIT} per call.",
+                }
             },
             "required": ["lines"],
         },
@@ -626,7 +630,7 @@ class LiveAgent:
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
-        if verb in REF_VERBS and REF.search(resolved):
+        if m_verb is not None and verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
@@ -668,17 +672,26 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    @staticmethod
+    def _batch(tool: str, lines: list[str] | str) -> tuple[str, ...] | dict:
+        # Reject malformed envelopes before taking a turn, resolving targets
+        # or executing a prefix the model might subsequently repeat.
         if isinstance(lines, str):
-            lines = [l for l in lines.splitlines() if l.strip()]
+            lines = [line for line in lines.splitlines() if line.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
-        # Refuse an oversized batch before taking the turn or sending a line.
-        # Running only its first lines and reporting success would make the
-        # model retry the whole batch and repeat the part that already ran.
+        if not isinstance(lines, list) or any(
+            not isinstance(line, str) or not line.strip() or len(line.strip().splitlines()) != 1 for line in lines
+        ):
+            return {"ok": False, "done": [], "error": f"{tool} needs one text line per item. No lines ran."}
         if len(lines) > ACT_LINE_LIMIT:
-            return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
-        batch = tuple(lines)  # the checked batch, unchanged across awaits
+            return {"ok": False, "done": [], "error": f"{tool} accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        return tuple(lines)  # unchanged across awaits
+
+    async def tool_act(self, lines: list[str] | str = "") -> dict:
+        batch = self._batch("act", lines)
+        if isinstance(batch, dict):
+            return batch
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
@@ -708,16 +721,15 @@ class LiveAgent:
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
-    async def tool_draw(self, lines: list[str] | str = ()) -> dict:
+    async def tool_draw(self, lines: list[str] | str = "") -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
         draw limits, the client's checks. @"target" becomes its centre."""
-        if isinstance(lines, str):
-            lines = [l for l in lines.splitlines() if l.strip()]
-        if not lines:
-            return {"ok": False, "error": "no lines"}
+        batch = self._batch("draw", lines)
+        if isinstance(batch, dict):
+            return batch
         frame = self.s.ring.newest()
         ready: list[str] = []
-        for line in lines[:12]:
+        for line in batch:
             line = line.strip()
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
@@ -739,7 +751,7 @@ class LiveAgent:
             out = await self.s.live_act(ready)
             if any(act_denied(o) for o in out):
                 self.denials += 1
-        failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
+        failed = len(out) != len(ready) or any(act_failed(o) for o in out)
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:

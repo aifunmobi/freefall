@@ -8,7 +8,12 @@ import Testing
 /// repo's .venv (`make app` or `scripts/install.sh --brain`) and are skipped
 /// without it. They bind 127.0.0.1 only and use the scripted demo model or a
 /// synthetic key with no network call.
-@Suite(.serialized) struct BrainProcessTests {
+@Suite(.serialized) final class BrainProcessTests {
+    private var homes: [URL] = []
+    deinit {
+        for home in homes { try? FileManager.default.removeItem(at: home) }
+    }
+
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().path
     static let venvPython = root + "/.venv/bin/python"
@@ -33,7 +38,16 @@ import Testing
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: Self.venvPython, root: Self.root)
         b.logURL = scratchLog(name)
-        b.baseEnvironment = ProcessInfo.processInfo.environment.filter { !$0.key.hasSuffix("_API_KEY") }
+        b.baseEnvironment = ProcessInfo.processInfo.environment.filter {
+            !$0.key.hasSuffix("_API_KEY") && !$0.key.hasPrefix("FREEFALL_")
+        }
+        // No developer config, real API endpoints or shared control socket.
+        // Keep the Unix socket path below macOS's 104-byte limit.
+        let home = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
+                                                 attributes: [.posixPermissions: 0o700])
+        homes.append(home)
+        b.baseEnvironment["HOME"] = home.path
         return b
     }
 

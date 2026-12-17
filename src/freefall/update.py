@@ -104,9 +104,12 @@ class Feed:
         return f"{self.download_base}/{self.repo}/releases/download/{tag}/{name}"
 
     def check_url(self, url: str) -> None:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-        netloc = host if parts.port is None else f"{host}:{parts.port}"
+        try:
+            parts = urlsplit(url)
+            host = (parts.hostname or "").lower()
+            netloc = host if parts.port is None else f"{host}:{parts.port}"
+        except ValueError:
+            raise UpdateError("Invalid release URL") from None
         if parts.scheme != self.scheme or netloc not in self.allowed or parts.username or parts.password:
             raise UpdateError(
                 f"Refused a download from {parts.scheme}://{netloc or '?'}: updates come only from GitHub over HTTPS."
@@ -160,6 +163,9 @@ def _open(feed: Feed, url: str, accept: str, timeout: float):
     for _ in range(MAX_REDIRECTS + 1):
         feed.check_url(url)
         parts = urlsplit(url)
+        if not parts.hostname:
+            raise UpdateError("Missing release host")
+        conn: http.client.HTTPConnection
         if parts.scheme == "https":
             conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=_tls_context())
         else:
@@ -395,10 +401,13 @@ def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
     for r in releases if isinstance(releases, list) else []:
         if not isinstance(r, dict) or r.get("draft") is not False or r.get("prerelease") is not False:
             continue
-        v = tag_version(r.get("tag_name") if isinstance(r.get("tag_name"), str) else "")
+        tag, assets = r.get("tag_name"), r.get("assets")
+        if not isinstance(tag, str) or not isinstance(assets, list):
+            continue
+        v = tag_version(tag)
         if v is None or v <= best_v:
             continue
-        names = {a.get("name") for a in r.get("assets") or [] if isinstance(a, dict)}
+        names = {a["name"] for a in assets if isinstance(a, dict) and isinstance(a.get("name"), str)}
         if MANIFEST_NAME in names and SIGNATURE_NAME in names:
             best, best_v = r, v
     return best

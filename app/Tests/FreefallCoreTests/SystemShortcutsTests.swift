@@ -105,7 +105,19 @@ final class MemoryDefaults: UserDefaults {
             let fresh = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
             #expect(fresh.settings.talk == SystemShortcuts.fallbackTalk)
             #expect(!fresh.moved)
+            let relaunched = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            #expect(relaunched.settings.talk == SystemShortcuts.fallbackTalk)
+            #expect(!relaunched.moved)
             #expect(d.data(forKey: CompanionSettings.defaultsKey) == nil)  // still the default, not a saved choice
+        }
+    }
+
+    @Test func migrationFlagFromAnOlderLaunchDoesNotSuppressAnUnsavedDefault() {
+        withSuite { d in
+            d.set(true, forKey: CompanionSettings.talkMovedKey)
+            let recovered = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            #expect(recovered.settings.talk == SystemShortcuts.fallbackTalk)
+            #expect(!recovered.moved)
         }
     }
 

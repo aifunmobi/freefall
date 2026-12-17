@@ -444,3 +444,21 @@ def test_check_makes_no_request_without_being_called(monkeypatch):
     build_parser().parse_args(["doctor"])
     assert calls == []
     assert os.environ.get(update.TEST_FEED_ENV) is None
+
+
+@pytest.mark.parametrize("bad", [True, ["item", {"name": []}], {"invalid": "object"}])
+def test_malformed_assets_cannot_hide_a_valid_release(bad):
+    release = {
+        "tag_name": "v2.1.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [{"name": update.MANIFEST_NAME}, {"name": update.SIGNATURE_NAME}],
+    }
+    newer = {**release, "tag_name": "v2.1.1", "assets": bad}
+    assert update.pick_release([newer, release], (2, 0, 0)) == release
+
+
+@pytest.mark.parametrize("url", ["https://github.com:invalid/a", "https://[invalid/a"])
+def test_invalid_release_url_is_an_update_error(url):
+    with pytest.raises(UpdateError):
+        Feed().check_url(url)

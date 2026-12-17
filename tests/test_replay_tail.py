@@ -71,3 +71,25 @@ def test_read_run_remains_strict_for_benchmark_callers(tmp_path):
 
     with pytest.raises(ValueError, match="line 2"):
         read_run(path)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"type": "turn", "turn": 1, "frame_seq": 1},
+        {"type": "turn", "t": 0, "frame_seq": None},
+        {"type": "run_done", "t": 1.3},
+        {"type": "run_done", "t": True, "status": "error"},
+        {"type": "run_done", "t": float("inf"), "status": "done"},
+        {"type": "run_done", "t": 10**400, "status": "done"},
+        {"type": "turn_done", "text": ["click"]},
+        {"type": "timing", "command": 42, "turn": 1, "index": 1},
+        {"type": "timing", "command": "wait", "turn": 1, "index": 1, "frame_t": "bad"},
+    ],
+)
+def test_replay_invalid_event_fields_report_the_affected_line(tmp_path, capsys, record):
+    path = tmp_path / "malformed.jsonl"
+    path.write_text(log_lines({"type": "session"}) + "\n" + log_lines(record), encoding="utf-8")
+    assert main(["replay", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert not captured.out and "line 3" in captured.err and "cannot replay" in captured.err

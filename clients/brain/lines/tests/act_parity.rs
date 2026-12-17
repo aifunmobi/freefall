@@ -72,6 +72,18 @@ fn table_out(t: &ElementTable) -> Value {
 }
 
 #[test]
+fn unicode_events_respect_the_utf16_limit() {
+    let text = "x".repeat(19) + &"😁".repeat(11);
+    let events = plan_events("type", &obj(&json!({"text":text})), None, &mut HeldState::default()).unwrap();
+    let parts: Vec<_> = events.iter().map(|e| e.text.as_deref().unwrap()).collect();
+    assert_eq!(
+        parts.iter().map(|s| s.encode_utf16().count()).collect::<Vec<_>>(),
+        [19, 20, 2]
+    );
+    assert_eq!(parts.concat(), text);
+}
+
+#[test]
 fn element_tables_match_python() {
     let a = act();
     let cases = a["ax"].as_array().unwrap();

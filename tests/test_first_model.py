@@ -168,3 +168,8 @@ def test_a_named_provider_is_used_as_named(no_keys, empty_config, monkeypatch):
     monkeypatch.setattr(cli, "_run_async", fake_run)
     assert cli.main(["run", "--provider", "chatgpt:default", "--text", "hi", "--no-tap"]) == 0
     assert seen == ["chatgpt:default"]
+
+
+def test_local_picker_skips_text_only_gemma_models():
+    assert first_model.vision_model(["gemma3:270m", "gemma3:1b-it-q4_K_M"]) is None
+    assert first_model.vision_model(["library/gemma3:1b", "gemma3:4b"]) == "gemma3:4b"

@@ -159,6 +159,7 @@ pub(crate) use args;
 pub(crate) struct Res {
     pub prefix: PyRe,
     pub call: PyRe,
+    pub payload: PyRe,
     pub verb: PyRe,
     pub num: PyRe,
     pub element: PyRe,
@@ -181,6 +182,13 @@ pub(crate) fn res() -> &'static Res {
         Res {
             prefix: PyRe::plain(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?"),
             call: PyRe::plain(r"^([A-Za-z_]+)\((.*)\)\s*;?$"),
+            payload: PyRe::new(
+                r#"((?:type|say|open|note|done)\s*(?::\s*)?(?:#\d+\s+)?)(["'“„‘])(.*)(["'”’“])"#,
+                Flags {
+                    ignore_case: true,
+                    ..Flags::default()
+                },
+            ),
             verb: PyRe::plain(r"([A-Za-z_]+)\b(.*)$"),
             num: PyRe::plain(NUM),
             element: PyRe::new(r"#(\d{1,6})\b(.*)$", dotall),
@@ -208,11 +216,42 @@ fn quoted(s: &str) -> bool {
     c.len() >= 2 && (c[0] == '"' || c[0] == '\'') && c[c.len() - 1] == c[0]
 }
 
+fn extra_command(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(quote @ ('"' | '\'')) = chars.next() else {
+        return false;
+    };
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if c == quote && !escaped {
+            let tail = chars.as_str().trim_start_matches([' ', '\t', ';', ',']);
+            let word = tail
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or_default();
+            if matches!(
+                word.to_ascii_lowercase().as_str(),
+                "type" | "open" | "say" | "done" | "note" | "press" | "click" | "move" | "wait" | "scroll" | "drag"
+            ) {
+                return true;
+            }
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    false
+}
+
 /// `_unquote`: strip, then drop matching quotes and read the escapes.
 pub fn unquote(text: &str) -> String {
     let s = strip(text);
     if !quoted(s) {
         return s.to_string();
+    }
+    let value = &s[1..s.len() - 1];
+    if matches!(value.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        && value.as_bytes().get(3) != Some(&b'\\')
+    {
+        return value.to_string();
     }
     let chars: Vec<char> = s.chars().collect();
     let inner = &chars[1..chars.len() - 1];
@@ -262,20 +301,25 @@ fn unterminated_quote(text: &str) -> bool {
 }
 
 fn clean(line: &str) -> String {
-    let s: String = line
-        .chars()
-        .map(|c| match c {
+    fn delimiter(c: char) -> char {
+        match c {
             '“' | '”' | '„' => '"',
             '‘' | '’' => '\'',
             c => c,
-        })
-        .collect();
+        }
+    }
     let r = res();
-    let s = strip(&s).to_string();
-    let s = r.prefix.sub(&s, 1, |_| String::new());
-    let s = strip(s.trim_end_matches('`')).to_string();
-    // click(10, 20) / click 10,20 -> click 10 20
-    r.call.sub(&s, 0, |c| format!("{} {}", group(c, 1), group(c, 2)))
+    let s = r.prefix.sub(strip(line), 1, |_| String::new());
+    let s = r.call.sub(strip(s.trim_end_matches('`')), 0, |c| {
+        format!("{} {}", group(c, 1), group(c, 2))
+    });
+    if let Some(m) = r.payload.fullmatch(&s) {
+        let left = group(&m, 2).chars().next().map(delimiter);
+        if let Some(q) = left.filter(|_| left == group(&m, 4).chars().next().map(delimiter)) {
+            return format!("{}{q}{}{q}", group(&m, 1), group(&m, 3));
+        }
+    }
+    s.chars().map(delimiter).collect()
 }
 
 /// A number token: `float()` then `round()`, within a 32-bit int, or None.
@@ -387,6 +431,9 @@ fn element_line(
         }
         if !quoted(tail) {
             return bad("type #N needs quoted text: type #N \"text\"".into());
+        }
+        if extra_command(tail) {
+            return bad("unexpected text after closing quote".into());
         }
         let t = unquote(tail);
         if t.is_empty() {
@@ -538,6 +585,9 @@ pub fn parse_line(
         if unterminated_quote(&rest) {
             return bad("unterminated quoted string".into());
         }
+        if rest.starts_with(['"', '\'']) && !quoted(&rest) || extra_command(&rest) {
+            return bad("unexpected text after closing quote".into());
+        }
         let t = unquote(&rest);
         if verb == "type" && t.is_empty() {
             return bad("type needs text".into());
@@ -564,6 +614,16 @@ pub fn parse_line(
     }
 
     let tokens: Vec<&str> = r.sep.split(&rest).into_iter().filter(|t| !t.is_empty()).collect();
+    let count = match verb.as_str() {
+        "move" | "double" => 2,
+        "drag" | "scroll" | "copy" | "inspect" => 4,
+        "wait" => 1,
+        _ => 0,
+    };
+    let unit_ms = verb == "wait" && tokens.len() == 2 && tokens[1].eq_ignore_ascii_case("ms");
+    if count > 0 && tokens.len() > count && !unit_ms && nums(&tokens, count).is_some() {
+        return bad(format!("unexpected arguments after {verb}"));
+    }
     let first_is_num = tokens.first().is_some_and(|t| starts_with_num(t));
     let cmd = |verb: &str, a: Map<String, Value>| Some(Parsed::Command(Command::new(verb, a, raw, index)));
 
@@ -659,6 +719,9 @@ pub fn parse_line(
             if tokens.is_empty() {
                 return bad("press needs KEY[+KEY]".into());
             }
+            if tokens.len() > 1 && !rest.contains('+') {
+                return bad("unexpected arguments after press".into());
+            }
             let combo = if rest.contains('+') {
                 parse_combo(&rest.replace(' ', ""), windows_keys)
             } else {
@@ -672,6 +735,9 @@ pub fn parse_line(
         "hold" | "release" => {
             if tokens.is_empty() {
                 return bad(format!("{verb} needs KEY"));
+            }
+            if tokens.len() > if lower(tokens[0]) == "mouse" { 2 } else { 1 } {
+                return bad(format!("unexpected arguments after {verb}"));
             }
             if lower(tokens[0]) == "mouse" {
                 let button = tokens.get(1).map_or("left".to_string(), |b| lower(b));

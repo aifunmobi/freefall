@@ -251,14 +251,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
-        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
+        let initialFrame = screen.visibleFrame
+        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: initialFrame))
         stopPanelWatch()
         let center = NotificationCenter.default
         panelWatch = [
             center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak p] _ in
                 MainActor.assumeIsolated {
                     guard let p else { return }
-                    let inside = CommandBox.clamped(p.frame, to: (p.screen ?? screen).visibleFrame)
+                    let inside = CommandBox.clamped(p.frame, to: p.screen?.visibleFrame ?? initialFrame)
                     if inside != p.frame { p.setFrame(inside, display: true) }
                 }
             },

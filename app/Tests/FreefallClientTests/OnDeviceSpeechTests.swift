@@ -11,6 +11,7 @@ final class FakeRecognizer: OnDeviceRecognizer {
     var allowed: Bool
     var result: Result<String, Error>
     var heard: [Data] = []
+    var beforeReply: (() async -> Void)?
 
     init(onDevice: Bool = true, allowed: Bool = true, result: Result<String, Error> = .success("open safari")) {
         self.onDevice = onDevice
@@ -22,6 +23,7 @@ final class FakeRecognizer: OnDeviceRecognizer {
     func authorize() async -> Bool { allowed }
     func transcribe(_ pcm: Data, locale: Locale) async throws -> String {
         heard.append(pcm)
+        await beforeReply?()
         return try result.get()
     }
 }
@@ -143,6 +145,68 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(s.talkPCM.isEmpty)
         audioError(s, fallback: true)
         #expect(errors().count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func delayedFallbackCannotResumeAfterStop(doubleEscape: Bool) async throws {
+        let r = FakeRecognizer()
+        let (s, sent, _) = session(r)
+        let gate = AsyncStream<Void>.makeStream()
+        r.beforeReply = {
+            // Hold until the test releases us, even when cancellation is ignored.
+            await Task.detached { for await _ in gate.stream {} }.value
+        }
+        talk(s)
+        audioError(s, fallback: true)
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard.count == 1)
+        if doubleEscape { s.userInput(.killAll) } else { s.userStop() }
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused"]))
+        gate.continuation.finish()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        #expect(s.stopped)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+        s.resumeInput()
+        talk(s)
+        audioError(s, fallback: true)
+        try await waitFor { sent().contains { $0.type == EventType.inputTextAppend } }
+        #expect(sent().filter { $0.type == EventType.inputTextAppend }.count == 1)
+    }
+
+    @Test func aDifferentOrRejectedRecordingIsNeverUsedForFallback() throws {
+        let r = FakeRecognizer()
+        let (s, sent, _) = session(r)
+        talk(s)
+        let id = try #require(sent().last?.id)
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7]), seq: 3)
+        s.endAudio()
+        s.handle(Envelope(type: EventType.error, ts: 0, data: [
+            "code": "audio", "message": "fallback", "speech_fallback": .bool(true), "audio_id": .string(id)
+        ]))
+        #expect(s.talkPCM == PCMChunker.littleEndian([7]))
+        s.handle(Envelope(type: EventType.error, ts: 0, data: ["code": "audio_busy", "message": "busy"]))
+        #expect(s.talkPCM.isEmpty)
+        audioError(s, fallback: true)
+        #expect(r.heard.isEmpty)
+    }
+
+    @Test func aLateRejectionDoesNotDiscardTheNextRecording() throws {
+        let (s, sent, _) = session(FakeRecognizer())
+        talk(s)
+        let id = try #require(sent().last?.id)
+        let error = Envelope(type: EventType.error, ts: 0, data: [
+            "code": "audio_busy", "message": "busy", "audio_id": .string(id)
+        ])
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7]), seq: 3)
+        s.handle(error)
+        s.endAudio()
+        s.handle(error)
+        #expect(s.talkPCM == PCMChunker.littleEndian([7]))
+        s.userStop()
+        s.endAudio()
+        #expect(sent().filter { $0.type == EventType.inputAudioEnd }.count == 2)
     }
 
     @Test func eachPushToTalkStartsAFreshCopy() {

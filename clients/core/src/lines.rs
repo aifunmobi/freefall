@@ -162,6 +162,31 @@ fn is_quoted(s: &str) -> bool {
     s.len() >= 2 && s.starts_with(['"', '\'']) && s.chars().next() == s.chars().last()
 }
 
+fn extra_command(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(quote @ ('"' | '\'')) = chars.next() else {
+        return false;
+    };
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if c == quote && !escaped {
+            let tail = chars.as_str().trim_start_matches([' ', '\t', ';', ',']);
+            let word = tail
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or_default();
+            if matches!(
+                word.to_ascii_lowercase().as_str(),
+                "type" | "open" | "say" | "done" | "note" | "press" | "click" | "move" | "wait" | "scroll" | "drag"
+            ) {
+                return true;
+            }
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    false
+}
+
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
@@ -179,8 +204,17 @@ fn unquote(s: &str) -> Result<String, String> {
     if !closed {
         return Err("unterminated string".into());
     }
+    if extra_command(s) {
+        return Err("unexpected text after closing quote".into());
+    }
     if !is_quoted(s) {
         return Ok(s.into());
+    }
+    let value = &s[1..s.len() - 1];
+    if matches!(value.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        && value.as_bytes().get(3) != Some(&b'\\')
+    {
+        return Ok(value.to_string());
     }
     let mut out = String::new();
     let mut chars = s[1..s.len() - 1].chars();
@@ -259,6 +293,19 @@ pub fn parse(line: &str) -> Result<Line, String> {
         return element(verb, right, rest);
     }
     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
+    let max_args = match verb {
+        "move" | "double" => 2,
+        "drag" | "scroll" | "inspect" | "copy" => 4,
+        "wait" if tokens(rest).nth(1).is_some_and(|s| s.eq_ignore_ascii_case("ms")) => 2,
+        "wait" => 1,
+        "hold" | "release" if tokens(rest).next().is_some_and(|v| v.eq_ignore_ascii_case("mouse")) => 2,
+        "hold" | "release" => 1,
+        "press" if !rest.contains('+') => 1,
+        _ => usize::MAX,
+    };
+    if tokens(rest).count() > max_args {
+        return Err(format!("unexpected arguments after {verb}"));
+    }
     let mut toks = tokens(rest);
     Ok(match verb {
         "move" => Line::Move {
@@ -507,5 +554,20 @@ mod tests {
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
+    }
+}
+
+#[test]
+fn literal_drive_paths_and_single_instructions() {
+    for s in [r#"type "C:\new\temp""#, r#"type "C:\\new\\temp""#] {
+        assert_eq!(
+            parse(s).unwrap(),
+            Line::Type {
+                text: r"C:\new\temp".into()
+            }
+        );
+    }
+    for s in ["move 1 2 click 3 4", "wait 10 press return", r#"type "foo" type "bar""#] {
+        assert!(parse(s).is_err(), "{s}");
     }
 }

@@ -368,6 +368,12 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
+/// A push-to-talk release, optionally with the cursor position in global points.
+public struct InputAudioEnd: Codable, Equatable, Sendable {
+    public var pointer: ClientState.Point?
+    public init(pointer: ClientState.Point? = nil) { self.pointer = pointer }
+}
+
 /// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
 /// as a model task (origin "model"): a replayed title may be model text, so
 /// it never becomes a remembered task or preference. Absent = typed by the user.
@@ -378,6 +384,7 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
+    public var pointer: ClientState.Point? = nil
     public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
         self.text = text
         self.replay = replay
@@ -694,6 +701,7 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     /// Push to talk only: the brain could not transcribe the recording, so the
     /// app may transcribe its own copy on device (docs/PROTOCOL.md).
     public var speech_fallback: Bool?
+    public var audio_id: String?
 
     public init(code: String, message: String, speech_fallback: Bool? = nil) {
         self.code = code

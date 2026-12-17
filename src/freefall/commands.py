@@ -228,6 +228,10 @@ def _unquote(text: str) -> str:
     s = text.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
         s = s[1:-1]
+        # A drive path written with single separators is literal. A path
+        # emitted by quote() has doubled separators and decodes normally.
+        if re.match(r"^[A-Za-z]:\\(?!\\)", s):
+            return s
         out, i = [], 0
         while i < len(s):
             ch = s[i]
@@ -240,6 +244,20 @@ def _unquote(text: str) -> str:
             i += 1
         return "".join(out)
     return s
+
+
+def _extra_command(text: str) -> bool:
+    """An unescaped closing delimiter followed by another command verb."""
+    if not text or text[0] not in {"'", '"'}:
+        return False
+    escaped = False
+    for i, ch in enumerate(text[1:-1], 1):
+        if not escaped and ch == text[0]:
+            tail = text[i + 1 :].lstrip(" \t;,")
+            if re.match(r"(?:type|open|say|done|note|press|click|move|wait|scroll|drag)\b", tail, re.I):
+                return True
+        escaped = ch == "\\" and not escaped
+    return False
 
 
 def _unterminated_quote(text: str) -> bool:
@@ -259,12 +277,19 @@ def _unterminated_quote(text: str) -> bool:
 
 
 def _clean(line: str) -> str:
-    s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
+    s = _PREFIX.sub("", line.strip(), count=1)
     s = s.rstrip("`").strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
-    return s
+    # A quoted payload may itself contain typographic quotes. Normalize
+    # only its two delimiters. Keep the legacy grammar for shape options.
+    match = re.fullmatch(r"""((?:type|say|open|note|done)\s*(?::\s*)?(?:#\d+\s+)?)(["'“„‘])(.*)(["'”’“])""", s, re.I)
+    if match:
+        prefix, left, value, right = match.groups()
+        if left.translate(_SMART) == right.translate(_SMART):
+            q = left.translate(_SMART)
+            return prefix + q + value + q
+    return s.translate(_SMART)
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:
@@ -329,6 +354,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             tail = tail[1:].strip()
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
             return bad('type #N needs quoted text: type #N "text"')
+        if _extra_command(tail):
+            return bad("unexpected text after closing quote")
         text = _unquote(tail)
         if not text:
             return bad("type needs text")
@@ -389,11 +416,11 @@ def parse_line(
 
     verb_word = m.group(1)
     if verb == "ink":
-        sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
-        sub_verb = draw.DRAW_ALIASES.get(sub.group(1).lower(), sub.group(1).lower()) if sub else ""
-        if sub_verb not in INK_VERBS:
+        shape = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
+        sub_verb = draw.DRAW_ALIASES.get(shape.group(1).lower(), shape.group(1).lower()) if shape else ""
+        if shape is None or sub_verb not in INK_VERBS:
             return None if verb_word[0].isupper() else bad("ink needs a shape: box, circle, arrow, line, pen, clear...")
-        verb, rest = sub_verb, sub.group(2).strip()
+        verb, rest = sub_verb, shape.group(2).strip()
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
@@ -402,7 +429,7 @@ def parse_line(
         # Guide mode: show a place (the pointer overlay flies there with a label).
         pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
         xy = _nums([pm.group(1), pm.group(2)], 2) if pm else None
-        if xy is None:
+        if pm is None or xy is None:
             return bad('point needs X Y: point X Y "label"')
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
@@ -422,6 +449,8 @@ def parse_line(
             rest = rest[1:].strip()
         if _unterminated_quote(rest):
             return bad("unterminated quoted string")
+        if (rest[:1] in {"'", '"'} and rest[-1:] != rest[0]) or _extra_command(rest):
+            return bad("unexpected text after closing quote")
         text = _unquote(rest)
         if verb in {"type"} and not text:
             return bad("type needs text")
@@ -438,6 +467,11 @@ def parse_line(
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
 
+    # Never silently discard the second half of a model instruction.
+    count = {"move": 2, "double": 2, "drag": 4, "scroll": 4, "copy": 4, "inspect": 4, "wait": 1}.get(verb)
+    unit_ms = verb == "wait" and len(tokens) == 2 and tokens[1].lower() == "ms"
+    if count and len(tokens) > count and not unit_ms and _nums(tokens, count) is not None:
+        return bad(f"unexpected arguments after {verb}")
     if verb in {"move", "double"}:
         xy = _nums(tokens, 2)
         if xy is None:
@@ -503,6 +537,8 @@ def parse_line(
     if verb == "press":
         if not tokens:
             return bad("press needs KEY[+KEY]")
+        if len(tokens) > 1 and "+" not in rest:
+            return bad("unexpected arguments after press")
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
         if combo is None:
             return bad(f"unknown key in {rest!r}")
@@ -511,6 +547,8 @@ def parse_line(
     if verb in {"hold", "release"}:
         if not tokens:
             return bad(f"{verb} needs KEY")
+        if len(tokens) > (2 if tokens[0].lower() == "mouse" else 1):
+            return bad(f"unexpected arguments after {verb}")
         if tokens[0].lower() == "mouse":
             # hold mouse [left|right|middle] / release mouse: press or release a
             # button at the current pointer (pair with move for drags).
@@ -676,6 +714,7 @@ class LineParser:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
             if isinstance(p, Command):
+                assert self.width is not None and self.height is not None  # checked in __post_init__
                 p = grid_to_frame(p, self.width, self.height)
         else:
             p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)

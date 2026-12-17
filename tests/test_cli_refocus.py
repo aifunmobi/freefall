@@ -846,11 +846,74 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_front_app_readers_are_platform_specific(monkeypatch):
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
+    monkeypatch.setattr(focus.sys, "platform", "win32")
+    monkeypatch.setattr(focus, "_windows_api", lambda: None)
+    reader = make_front_app()
+    assert isinstance(reader, focus.WindowsFrontApp)
+    assert reader.front_pid() is None
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
+
+
+class FakeWindows:
+    """Fake user32, including a handle above the 32-bit range."""
+
+    hwnd = (1 << 34) + 123
+
+    def __init__(self):
+        self.front = self.hwnd
+        self.owners = {self.hwnd: TARGET, 2: TERMINAL, 3: TARGET}
+        self.allow = True
+        self.activations = []
+
+    def GetForegroundWindow(self):
+        return self.front
+
+    def GetWindowThreadProcessId(self, hwnd, out):
+        import ctypes
+        from ctypes import wintypes
+
+        pid = self.owners.get(hwnd, 0)
+        ctypes.cast(out, ctypes.POINTER(wintypes.DWORD))[0] = pid
+        return int(bool(pid))
+
+    def SetForegroundWindow(self, hwnd):
+        self.activations.append(hwnd)
+        if self.allow:
+            self.front = hwnd
+        return self.allow
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_windows_cli_never_sends_confirmed_keys_to_the_prompt(monkeypatch, allow):
+    api = FakeWindows()
+    api.allow = allow
+    monkeypatch.setattr(focus, "_windows_api", lambda: api)
+    brain, sink, _, sent = cli_brain(api, switch_to=2)
+    brain.front_app = focus.WindowsFrontApp()
+    dispatch(brain, 'type "hello"')
+    assert api.activations == [api.hwnd]
+    assert sent == ([api.hwnd] if allow else [])
+    assert len(sink.sent) == int(allow)
+
+
+def test_windows_checks_both_the_handle_and_its_owner(monkeypatch):
+    api = FakeWindows()
+    monkeypatch.setattr(focus, "_windows_api", lambda: api)
+    reader = focus.WindowsFrontApp()
+    target = reader.front_pid()
+    api.front = 3
+    assert reader.front_pid() != target  # same process, different window
+    api.owners[api.hwnd] = OTHER
+    assert not bring_to_front(reader, target)
+    assert not api.activations  # recycled handle
+    api.front = 0
+    assert reader.front_pid() is None
+    api.front = 9999
+    assert reader.front_pid() is None
 
 
 # ------------------------------------------------ activation fallback

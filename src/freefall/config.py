@@ -19,7 +19,7 @@ import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 # vendor -> env var names tried in order
@@ -144,7 +144,7 @@ def _is_loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
-def ws_proxy(url: str) -> bool | None:
+def ws_proxy(url: str) -> Literal[True] | None:
     """`proxy=` for websockets' connect: None (direct) for a loopback host, so
     a local server never sends its key and frames through a proxy (as the
     httpx clients and dexter do); True (the system proxy) otherwise."""
@@ -440,7 +440,12 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        flag = raw.strip().lower()
+        if flag in {"1", "true", "yes", "on"}:
+            return True
+        if flag in {"0", "false", "no", "off"}:
+            return False
+        raise ConfigError(f"{env or 'value'} must be a boolean (true/false, yes/no, on/off or 1/0)")
     if isinstance(current, int):
         try:
             return int(raw)
@@ -508,6 +513,14 @@ def _service(spec: str) -> tuple[str, ...]:
     reach the same company. A self-hosted server (ollama, lmstudio, vllm,
     openai-compatible) or a direct vendor (openai, anthropic) is its vendor."""
     vendor, rest = split_spec(spec)
+    # Only aliases of the same adapter, never treat two local servers as one.
+    vendor = {
+        "claude": "anthropic",
+        "google": "gemini",
+        "codex": "chatgpt",
+        "openai-responses": "openai",
+        "realtime": "openai-realtime",
+    }.get(vendor, vendor)
     if vendor in WRAPPING_VENDORS:
         inner = _service(rest) if ":" in rest else ()
         return (WRAPPING_VENDORS[vendor], *inner)

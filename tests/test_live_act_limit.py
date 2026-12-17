@@ -100,3 +100,32 @@ def test_waiting_for_a_reply_does_not_extend_the_checked_batch():
     act.side_effect = acknowledge
     reply = asyncio.run(agent.tool_act(lines))
     assert reply["ok"] and len(reply["done"]) == act.await_count == ACT_LINE_LIMIT
+
+
+@pytest.mark.parametrize("tool", ["act", "draw"])
+@pytest.mark.parametrize(
+    "lines", [["press tab", 2], ["box 1 1 2 2", ""], ["press tab\npress space"], {"press tab": True}, True]
+)
+def test_malformed_batch_never_executes_a_prefix(tool, lines):
+    agent, act, turns, resolve = recording_agent()
+    result = asyncio.run(getattr(agent, "tool_" + tool)(lines))
+    assert not result["ok"] and result["done"] == []
+    assert turns == []
+    resolve.assert_not_awaited()
+    act.assert_not_awaited()
+
+
+def test_draw_never_silently_truncates_a_batch():
+    agent, act, _, _ = recording_agent()
+    result = asyncio.run(agent.tool_draw(["box 1 1 2 2"] * (ACT_LINE_LIMIT + 1)))
+    assert not result["ok"] and result["done"] == []
+    act.assert_not_awaited()
+
+
+def test_draw_reads_the_outcome_instead_of_the_label():
+    agent, act, _, _ = recording_agent()
+    lines = ['label 5 5 "error log"']
+    act.return_value = [lines[0] + " (ok)"]
+    assert asyncio.run(agent.tool_draw(lines))["ok"]
+    act.return_value = []
+    assert not asyncio.run(agent.tool_draw(lines))["ok"]

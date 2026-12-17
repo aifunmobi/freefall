@@ -107,3 +107,15 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
 }
+
+@MainActor @Test func pendingConnectionKeepsTheSecondDraftForRetry() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.status = .connecting
+    s.ask("first")
+    s.draft = "second"
+    s.ask(s.draft)
+    #expect(s.pendingText == ["first"])
+    #expect(s.draft == "second")
+    s.stop()
+    #expect(s.pendingText.isEmpty)
+}

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import builtins
+import os
 import sqlite3
+import stat
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,7 +55,19 @@ class TaskStore:
         in_memory = str(path) == ":memory:"
         if not in_memory:
             # Private like the brain's control socket, which shares this folder.
-            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = Path(path).expanduser()
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if sys.platform != "win32" and os.name == "posix":
+                # SQLite otherwise inherits the process umask. Set the mode
+                # before SQLite writes any content or creates its journal.
+                fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                        raise PermissionError("Expected a private task database owned by this user")
+                    os.fchmod(fd, 0o600)
+                finally:
+                    os.close(fd)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
         self.session = session
@@ -82,8 +98,11 @@ class TaskStore:
                 "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
                 (new_id, title, status, now, now),
             )
-        self.log("task_add", title, cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+            task_id = cur.lastrowid
+            if task_id is None:
+                raise sqlite3.DatabaseError("task insert did not return an id")
+        self.log("task_add", title, task_id)
+        return Task(task_id, title, status)
 
     def _deactivate(self) -> None:
         self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
@@ -115,19 +134,19 @@ class TaskStore:
         ).fetchone()
         return self._row(r) if r else None
 
-    def list(self, status: str | None = None) -> list[Task]:
+    def list(self, status: str | None = None) -> builtins.list[Task]:
         if status:
             rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
         else:
             rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
         return [self._row(r) for r in rows]
 
-    def recent(self, limit: int) -> list[Task]:
+    def recent(self, limit: int) -> builtins.list[Task]:
         """The last tasks, in the same order as list()."""
         rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
         return [self._row(r) for r in rows][::-1]
 
-    def note_targets_since(self, note_id: int) -> list[tuple[int, int | None]]:
+    def note_targets_since(self, note_id: int) -> builtins.list[tuple[int, int | None]]:
         """Notes are append-only. Return new note ids and their targets without loading the text."""
         return self.db.execute("SELECT id, task_id FROM notes WHERE id > ? ORDER BY id", (note_id,)).fetchall()
 
@@ -142,7 +161,7 @@ class TaskStore:
         self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
         self.db.commit()
 
-    def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
+    def notes(self, task_id: int | None = None, limit: int = 10) -> builtins.list[str]:
         if task_id is None:
             rows = self.db.execute("SELECT text FROM notes ORDER BY id DESC LIMIT ?", (limit,))
         else:

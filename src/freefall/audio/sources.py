@@ -8,7 +8,7 @@ import asyncio
 import os
 import wave
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncGenerator
 
 CHUNK_MS = 30
 
@@ -19,6 +19,8 @@ def read_wav(path: str | Path) -> tuple[bytes, int]:
         if w.getsampwidth() != 2:
             raise ValueError("only 16-bit PCM WAV is supported")
         rate = w.getframerate()
+        if rate <= 0:
+            raise ValueError("WAV sample rate must be positive")
         ch = w.getnchannels()
         frames = w.getnframes()
         data = w.readframes(frames)
@@ -36,8 +38,12 @@ def read_wav(path: str | Path) -> tuple[bytes, int]:
 
 
 def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
-    if rate <= 0:
+    if not isinstance(rate, int) or isinstance(rate, bool) or rate <= 0:
         raise ValueError("WAV sample rate must be positive")
+    # RIFF stores both the byte rate and total chunk size as uint32.
+    # Validate before opening the destination, which may be a previous recording.
+    if rate > 0xFFFFFFFF // 2 or len(pcm) > 0xFFFFFFFF - 36:
+        raise ValueError("WAV byte rate or recording size exceeds the RIFF limit")
     if len(pcm) % 2:
         raise ValueError("PCM16 audio must contain whole samples")
     with wave.open(str(path), "wb") as w:
@@ -49,6 +55,10 @@ def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
 
 def resample(pcm: bytes, src: int, dst: int) -> bytes:
     """Linear resampling of mono PCM16, good enough for speech."""
+    if src <= 0 or dst <= 0:
+        raise ValueError("sample rates must be positive")
+    if len(pcm) % 2:
+        raise ValueError("PCM16 audio must contain whole samples")
     if src == dst:
         return pcm
     s = array.array("h")
@@ -78,7 +88,7 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
 
 async def wav_chunks(
     path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS
-) -> AsyncIterator[tuple[bytes, int]]:
+) -> AsyncGenerator[tuple[bytes, int], None]:
     # PowerShell can pass ~ through to --voice-file. Keep explicit ./~/ paths literal.
     source = Path(path).expanduser() if str(path).startswith(("~/", "~" + os.sep)) else path
     try:
@@ -95,7 +105,7 @@ async def wav_chunks(
         yield pcm[i : i + step], rate
 
 
-async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
+async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncGenerator[tuple[bytes, int], None]:
     """Live microphone via sounddevice (pip install 'freefall[voice]')."""
     try:
         import sounddevice as sd

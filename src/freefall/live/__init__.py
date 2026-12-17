@@ -64,4 +64,4 @@ FALLBACKS: dict[tuple[str, str], tuple[str, ...]] = {
 def fallbacks(spec: str | None) -> tuple[str, ...]:
     """Specs to try, in order, after `spec` fails to connect."""
     vendor, model = split_spec(spec or DEFAULT_LIVE)
-    return FALLBACKS.get((LIVE_VENDORS.get(vendor, ""), model), ())
+    return FALLBACKS.get((LIVE_VENDORS.get(vendor, ""), model.removeprefix("models/")), ())

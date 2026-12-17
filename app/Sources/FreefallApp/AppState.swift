@@ -35,6 +35,9 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+    var dryRun: Bool { mode == InputMode.dryRun.rawValue }
+    var displayTitle: String { dryRun ? "Dry run · " + title : title }
+    var previewNotice: String? { dryRun ? "Dry run. No clicks or keystrokes were sent." : nil }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -80,6 +83,15 @@ enum TaskBook {
             if task.state == "active" || task.state == "queued", task.run?.hasPrefix(prefix) ?? false { return true }
             kept += 1
             return kept <= 200
+        }
+    }
+
+    /// A run belongs to one connection. A saved or disconnected run
+    /// cannot receive a terminal event from a replacement brain.
+    static func finishDisconnected(_ tasks: inout [TaskRecord], now: Date = Date()) {
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            tasks[i].state = "stopped"
+            tasks[i].ended = tasks[i].ended ?? max(now, tasks[i].started)
         }
     }
 
@@ -141,6 +153,8 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
+                if listening { finishListening() }
+                finishDisconnectedTasks()
                 active.close()
                 session = nil
                 status = .off
@@ -518,7 +532,8 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        // Test suites and self-test sessions must never touch normal history.
+        tasks = store === UserDefaults.standard ? HistoryStore.load() : []
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -741,6 +756,9 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        // A recording belongs to the session that received its first bytes.
+        if listening { finishListening() }
+        finishDisconnectedTasks()
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
@@ -946,6 +964,7 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            if self.brainSession != created.session { self.finishDisconnectedTasks() }
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
@@ -985,6 +1004,10 @@ final class AppState: ObservableObject {
                 self.endLive(notify: false)
             }
         }
+        s.events.stopped = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.cancelAudioInput()
+        }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
@@ -992,8 +1015,10 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.finishDisconnectedTasks()
             self.status = .unreachable(why)
             self.failPending(why)
+            if self.listening { self.finishListening() }
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
@@ -1002,27 +1027,39 @@ final class AppState: ObservableObject {
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
-        s.events.say = { [weak self] text in
-            self?.demoSaid = text
-            self?.showAnswer(text)
+        s.events.say = { [weak self, weak s] text in
+            guard let self, let s, self.session === s else { return }
+            self.demoSaid = text
+            self.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self, weak s] l in
+            guard let self, let s, self.session === s else { return }
+            self.label = BuddyState(label: l.label)
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
-        s.events.commandDone = { [weak self] c, out in
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            self.taskUpdated(t)
+        }
+        s.events.commandDone = { [weak self, weak s] c, out in
+            guard let s, self?.session === s else { return }
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
-        s.events.error = { [weak self] e in
+        s.events.error = { [weak self, weak s] e in
+            guard let s, self?.session === s else { return }
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
             if n.full != n.short { self?.showProblem(n.full) }
         }
-        s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.clock = { [weak self, weak s] c in
+            guard let self, let s, self.session === s else { return }
+            self.clock(c)
+        }
         s.events.log = { NSLog("Freefall: %@", $0) }
     }
 
@@ -1041,6 +1078,11 @@ final class AppState: ObservableObject {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
+            guard pendingText.isEmpty else {
+                notify(CompanionNotice(short: "One request is waiting",
+                                       full: "Wait for the first request to connect, then send this one again."), state: .error)
+                return  // keep the second draft available for retry
+            }
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }
         }
@@ -1173,8 +1215,29 @@ final class AppState: ObservableObject {
         connect()
     }
 
+    private func saveHistory() {
+        guard defaults === UserDefaults.standard else { return }
+        HistoryStore.save(tasks, session: brainSession)
+    }
+
+    private func finishDisconnectedTasks() {
+        confirmStarted.removeAll()
+        guard tasks.contains(where: { $0.state == "active" || $0.state == "queued" }) else { return }
+        TaskBook.finishDisconnected(&tasks)
+        saveHistory()
+    }
+
+    /// Stop and double Escape discard a partial recording. A later key-up
+    /// must not send an audio-end event and start another task.
+    private func cancelAudioInput() {
+        pendingText.removeAll()
+        wantsLive = false
+        if listening { finishListening() }
+        if live { endLive(notify: false) }  // the escape NACK ends Live on the brain
+    }
+
     func stop() {
-        pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        cancelAudioInput()  // also while no session is connected
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -1205,14 +1268,15 @@ final class AppState: ObservableObject {
         }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
-            self.audioWatchLock.lock()
-            let current = self.audioGeneration
-            self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-            self.noteAudio(gen, at: self.audioClock())
+            // Serialize the generation check and enqueue with endAudioCapture.
+            // A late chunk cannot become the beginning of the next request.
+            let sent = self.audioWatchLock.withLock {
+                guard self.audioGeneration == gen, !requiresLive || self.live else { return false }
+                self.audioSeq &+= 1
+                self.session?.sendAudio(c, seq: self.audioSeq)
+                return true
+            }
+            if sent { self.noteAudio(gen, at: self.audioClock()) }
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
@@ -1366,11 +1430,16 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func finishListening() {
+        listening = false
+        endAudioCapture()
+        mic.stop()
+        overlay.model.setMicLevel(0)
+    }
+
     func stopListening() {
         guard listening, !live else { return }
-        mic.stop()
-        endAudioCapture()
-        listening = false
+        finishListening()
         session?.endAudio()
         overlay.model.set(state: .thinking)
     }
@@ -1499,12 +1568,14 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
         demoProgress(t)
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        let preview = c.mode == InputMode.dryRun.rawValue || out.via == "dry-run"
+        let text = Step.words(for: c.line, dryRun: preview, succeeded: out.ok)
+        var s = Step(id: c.cmd_id, line: c.line, text: text, status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1517,14 +1588,18 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
     }
 }
 
 extension Step {
     /// Plain words for a command line ("click 712 116" -> "Clicked").
-    static func words(for line: String) -> String {
+    static func words(for line: String, dryRun: Bool = false, succeeded: Bool = true) -> String {
+        if !succeeded { return "Failed · " + line }
         guard let c = CommandParser.parse(line)?.command else { return line }
+        if dryRun && (c.isMutating || ["move", "release", "done"].contains(c.verb)) {
+            return "Dry run · " + line
+        }
         switch c {
         case .type(let t): return "Typed \"\(t)\""
         case .click: return "Clicked"
@@ -1558,8 +1633,24 @@ enum HistoryStore {
         return dir.appendingPathComponent("history.json")
     }
     static func load() -> [TaskRecord] {
-        guard enabled, let d = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+        guard enabled else { return [] }
+        return load(from: url)
+    }
+
+    static func load(from file: URL) -> [TaskRecord] {
+        guard let d = try? Data(contentsOf: file),
+              var tasks = try? JSONDecoder().decode([TaskRecord].self, from: d) else { return [] }
+        // For a run interrupted by a crash the last file update is the last
+        // known activity. Reopening the app must not keep extending its duration.
+        let saved = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        TaskBook.finishDisconnected(&tasks, now: saved ?? Date())
+        for i in tasks.indices where tasks[i].dryRun {
+            for j in tasks[i].steps.indices {
+                let step = tasks[i].steps[j]
+                tasks[i].steps[j].text = Step.words(for: step.line, dryRun: true, succeeded: step.ok)
+            }
+        }
+        return tasks
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }

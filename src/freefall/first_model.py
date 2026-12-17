@@ -126,6 +126,10 @@ def vision_model(pulled: list[str]) -> str | None:
     if LOCAL_DEFAULT in names:
         return LOCAL_DEFAULT
     for name in names:
+        # The small Gemma 3 tags are text-only, including quantized variants.
+        tag = name.lower().rsplit("/", 1)[-1].split("-", 1)[0]
+        if tag in {"gemma3:1b", "gemma3:270m"}:
+            continue
         if any(h in name.lower() for h in VISION_HINTS):
             return name
     return None

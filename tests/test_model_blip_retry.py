@@ -182,3 +182,20 @@ def test_the_turn_planned_again_still_gets_the_feedback_of_the_turn_before():
     assert said in failed, "turn 2 is told what went wrong in turn 1"
     assert said in retried, "and so is the same turn planned again"
     assert turn_of(provider.calls[1]) == turn_of(provider.calls[2])
+
+
+def test_http_parse_failure_and_transient_error_share_a_retry_budget():
+    from test_unreadable_reply_retry import PARSE
+
+    parse = ProviderError(PARSE, status=500)
+    busy = ProviderError("busy", status=503)
+    for first, second in [(parse, parse), (parse, busy), (busy, parse)]:
+        result, provider, _, _ = run(first, second, 'done "third attempt"\n')
+        assert result.status == "error"
+        assert len(provider.calls) == 2
+
+
+def test_failed_turn_counts_commands_handed_to_dispatcher():
+    result, provider, _, _ = run(["move 100 200\n", ProviderError("stream lost", status=503)])
+    assert result.status == "error" and result.commands == 1
+    assert len(provider.calls) == 1
