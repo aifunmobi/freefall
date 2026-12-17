@@ -382,7 +382,7 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     public var replay: Bool?
     public var routine_only: Bool? = nil
     /// The app's on-device transcript of a push to talk the brain could not
-    /// transcribe: handled as speech (docs/PROTOCOL.md).
+    /// transcribe: handled as speech (protocol/README.md).
     public var spoken: Bool? = nil
     public var pointer: ClientState.Point? = nil
     public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
@@ -699,7 +699,7 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     public var code: String
     public var message: String
     /// Push to talk only: the brain could not transcribe the recording, so the
-    /// app may transcribe its own copy on device (docs/PROTOCOL.md).
+    /// app may transcribe its own copy on device (protocol/README.md).
     public var speech_fallback: Bool?
     public var audio_id: String?
 

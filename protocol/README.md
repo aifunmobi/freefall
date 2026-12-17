@@ -55,11 +55,29 @@ on one side and not here fails the tests.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
-- Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
-  that draws clears its drawings on one Esc and says so (`draw.event` cleared).
+- Stop sends `computer.input.nack` with scope `escape`. With Input Monitoring
+  available, pressing Escape twice is another way to stop. A drawing client
+  clears drawings on one Escape and reports a cleared `draw.event`.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
+
+## Push to talk and session limits
+
+- `input.audio.end` and `input.text.append` can include `pointer`, an object
+  with finite numeric `x` and `y` in global points. On a spoken request, use
+  the location at release for commands that refer to the pointer.
+- For a push to talk, the client uses a unique envelope `id` of 1–128
+  characters on `input.audio.end`. The brain can echo it as `error.audio_id`.
+  A late error for an earlier recording cannot consume the current audio.
+  Older brains may omit this optional v1 field.
+- If `error.speech_fallback` is true, the Mac client can transcribe its
+  matching recording on device and send `input.text.append` with `spoken`
+  true. Stop, replacement and disconnect cancel the pending result. A spoken
+  transcript cannot also be a History replay.
+- [Session permissions](../README.md#session-permissions) stay in the Mac app.
+  Each connection gets a fixed set of limits. Changing them replaces that
+  connection. A peer cannot widen access by advertising additional capabilities.
 
 ## Saved routines
 

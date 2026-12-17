@@ -147,11 +147,10 @@ def test_downloaded_picks_a_ready_model_other_than_the_configured_one(monkeypatc
 def test_the_app_side_contract_is_in_the_protocol_doc():
     from pathlib import Path
 
-    # docs/ is the dev repo's; the public tree's docs/ is the website.
-    path = Path(__file__).resolve().parents[1] / "docs" / "PROTOCOL.md"
-    if not path.is_file():
-        pytest.skip("no docs/PROTOCOL.md in this tree")
-    assert "speech_fallback" in path.read_text(encoding="utf-8")
+    path = Path(__file__).resolve().parents[1] / "protocol" / "README.md"
+    contract = path.read_text(encoding="utf-8")
+    for field in ("input.audio.end", "error.speech_fallback", "error.audio_id", "spoken"):
+        assert field in contract
 
 
 # ---------------------------------------------- the app's on-device transcript
