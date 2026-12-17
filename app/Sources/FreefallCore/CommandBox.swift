@@ -102,3 +102,33 @@ public enum CommandBox {
         return (on ?? screens.first)?.visible
     }
 }
+
+extension CommandBox {
+    /// Remember a position, not desktop coordinates: moving to another
+    /// display, changing the dock, or unplugging a monitor keeps it in reach.
+    public enum Position: String, CaseIterable, Sendable {
+        case left, center, right
+
+        public func origin(size: CGSize, in visible: CGRect, gap: CGFloat = 12) -> CGPoint {
+            var frame = CGRect(origin: CommandBox.floatingOrigin(size: size, visibleFrame: visible, gap: gap),
+                               size: size)
+            switch self {
+            case .left: frame.origin.x = visible.minX + gap
+            case .center: break
+            case .right: frame.origin.x = visible.maxX - size.width - gap
+            }
+            return CommandBox.clamped(frame, to: visible).origin
+        }
+
+        public static func nearest(to frame: CGRect, in visible: CGRect) -> Self {
+            var best = Self.center
+            var distance = abs(visible.midX - frame.midX)
+            for position in [Self.left, .right] {
+                let x = position.origin(size: frame.size, in: visible).x
+                let d = abs(frame.minX - x)
+                if d < distance { best = position; distance = d }
+            }
+            return best
+        }
+    }
+}

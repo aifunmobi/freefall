@@ -389,11 +389,11 @@ struct OnboardingView: View {
 
     static let permissionInfo = [
         PermissionInfo(icon: "hand.tap.fill", name: ControlPermission.name(),
-                       why: "Press buttons and type for you. Stops the moment you touch the mouse.", pane: "Privacy_Accessibility"),
+                       why: "Read app text and mask passwords. You can limit clicks and typing separately.", pane: "Privacy_Accessibility"),
         PermissionInfo(icon: "rectangle.dashed.badge.record", name: "Screen Recording",
                        why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
-                       why: "Hear you while you hold the talk keys.", pane: "Privacy_Microphone"),
+                       why: "Listen during push to talk or Live voice.", pane: "Privacy_Microphone"),
     ]
 
     @ViewBuilder var permissionsStep: some View {
@@ -407,8 +407,8 @@ struct OnboardingView: View {
                 }
             }
         }
-        Button("Session permissions…", action: state.showSessionPermissions)
-            .buttonStyle(OBTextButton()).padding(.top, 10)
+        Button("Choose how long permissions last…", action: state.showSessionPermissions)
+            .buttonStyle(OBTextButton(accent: true)).padding(.top, 10)
             .obControl("Session permissions", hint: "Choose Off, Session, Day or Always for each permission.")
         if grantedCount < 3 {
             Text("You can allow access later in Settings > Privacy. Setup resumes here if you reopen Freefall.")

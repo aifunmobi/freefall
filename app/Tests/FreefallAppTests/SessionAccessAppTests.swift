@@ -222,6 +222,8 @@ struct SessionAccessAppTests {
             late?(Data([2, 0]))
             #expect(state.live && state.liveMuted && !state.microphoneOpen)
             #expect(!state.menuBarActivity.microphoneOpen && !client.stopped)
+            #expect(state.menuBarActivity.isActive && !state.sendingText.contains("voice"))
+            #expect(!state.menuBarTitle.contains("when you ask"))
             #expect(mic.stops == 1 && client.connection.sentFrames == 1)
             #expect(client.connection.sentEvents == events)
             state.toggleVoiceInput()

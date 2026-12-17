@@ -337,12 +337,14 @@ public enum Disclosure {
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
     /// to whom; while idle, that it is shared only when you ask.
     public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
-                                 voiceLocal: Bool = false) -> String {
-        let stays = voiceLocal ? voiceStays : ""
+                                 voiceLocal: Bool = false, microphone: Bool = true) -> String {
+        let stays = microphone && voiceLocal ? voiceStays : ""
         switch capture {
         case .screen:
-            if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
-            if voiceLocal {
+            if recipients.isEmpty {
+                return microphone ? "Your screen, voice and app text stay on this Mac" : "Your screen and app text stay on this Mac"
+            }
+            if voiceLocal || !microphone {
                 return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
                     : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
             }

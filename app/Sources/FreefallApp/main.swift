@@ -9,7 +9,7 @@ import SwiftUI
 // utility around it (popover, onboarding, settings, history).
 //
 //   Freefall.app                      normal launch
-//   FreefallApp --shot popover|onboarding|settings|permissions|history [--theme light|dark] [--frame-file PATH]
+//   FreefallApp --shot popover|composer|onboarding|settings|permissions|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 //   Freefall --self-test DIR          onboarding to the Demo model and a dry run with the
@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
+    private var composer: ComposerPanel?
     private var indicatorObserver: AnyCancellable?
     private var accessObservers = Set<AnyCancellable>()
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
@@ -102,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.show("disclosure")
         }
 
+        state.showComposer = { [weak self] in self?.showComposer() }
         state.showSessionPermissions = { [weak self] in self?.show("permissions") }
         for observer in [
             NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification),
@@ -149,19 +151,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return false
     }
 
-    /// The command box: the popover under the menu-bar icon when the icon is
-    /// on screen and clear of the notch, else a floating window (CommandBox).
+    /// The shortcut can open the compact bar or the full menu-bar controls.
     func openCommandBox() {
+        if state.compactComposer { showComposer(); return }
         NSApp.activate(ignoringOtherApps: true)
         showCommandBox()
     }
 
-    /// The menu-bar click and the open shortcut both come here. The popover
+    @objc func showComposer() {
+        guard state.onboarded else { show("onboarding"); return }
+        popover.performClose(nil)
+        commandPanel?.close()
+        if composer == nil {
+            composer = ComposerPanel(state: state) { [weak self] in
+                self?.showCommandBox()
+            }
+        }
+        composer?.showBar()
+    }
+
+    @objc func toggleComposer() {
+        if let composer, composer.isVisible { composer.hideBar() }
+        else { showComposer() }
+    }
+
+    @objc func stopVoice() { state.setLive(false); state.session?.stopSpeaking() }
+    @objc func stopTask() { state.stop() }
+    @objc func stopAndHide() {
+        state.stop()
+        composer?.hideBar()
+        popover.performClose(nil)
+        commandPanel?.close()
+    }
+    @objc func endSession() { state.endSession() }
+
+    /// The menu-bar click and "Show all controls" both come here. The popover
     /// is sized for the screen of the icon before it is shown, and checked
     /// once shown: if any of it is outside that screen's visible frame
     /// (under the menu bar, behind the notch, past an edge), the floating
     /// window opens on that screen instead (public #1007, #854).
     func showCommandBox() {
+        composer?.orderOut(nil)
         guard !popover.isShown else { return }
         if let p = commandPanel, p.isVisible {  // already open, maybe because the popover did not fit
             p.makeKeyAndOrderFront(nil)
@@ -317,7 +347,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                                          systemHeld: c.open.map(systemHolds) ?? false)
         if let open = c.open, openProblem == nil {
             let o = Hotkey(id: 3, keyCode: UInt32(open.keyCode), modifiers: open.carbonModifiers,
-                           down: { [weak self] in self?.openCommandBox() }, up: {})
+                           down: { [weak self] in
+                               guard let self else { return }
+                               if self.state.compactComposer { self.toggleComposer() } else { self.openCommandBox() }
+                           }, up: {})
             if o.registered {
                 openHotkey = o
             } else {
@@ -395,6 +428,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             m.addItem(.separator())
         }
+        func item(_ title: String, _ action: Selector) {
+            let button = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            button.target = self
+            m.addItem(button)
+        }
+        item(composer?.isVisible == true ? "Hide command bar" : "Show command bar", #selector(toggleComposer))
+        if state.live { item("Stop Live voice", #selector(stopVoice)) }
+        if state.sessionOpen || state.microphoneOpen {
+            item("Stop task", #selector(stopTask))
+            item("Stop task and hide", #selector(stopAndHide))
+            item("End session", #selector(endSession))
+        }
+        m.addItem(.separator())
         let permissions = NSMenuItem(title: "Session permissions…", action: #selector(openPermissionsWindow), keyEquivalent: "")
         permissions.target = self
         m.addItem(permissions)
@@ -416,6 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func show(_ name: String) {
+        composer?.orderOut(nil)
         popover.performClose(nil)
         // Closing the permissions editor without applying discards its draft.
         if name == "permissions", windows[name]?.isVisible != true { windows[name] = nil }

@@ -83,6 +83,11 @@ struct SettingsView: View {
                     Text("Sets the pace of clicks and typing. Model and pointer speeds stay the same.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
+                Toggle(isOn: $state.compactComposer) {
+                    Text("Open the compact command bar with the shortcut")
+                    Text("Drag the drop to a top corner. The menu-bar icon still opens all controls.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }

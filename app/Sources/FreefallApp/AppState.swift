@@ -125,6 +125,7 @@ enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(
 struct MenuBarActivity {
     let label: BuddyState
     let microphoneOpen: Bool
+    var watching = false
 
     var displayLabel: BuddyState {
         guard label == .idle || label == .listening else { return label }
@@ -132,7 +133,7 @@ struct MenuBarActivity {
     }
 
     var isActive: Bool {
-        microphoneOpen || label == .thinking || label == .working || label == .waiting
+        watching || microphoneOpen || label == .thinking || label == .working || label == .waiting
     }
 }
 
@@ -151,6 +152,13 @@ final class AppState: ObservableObject {
 
     @Published private(set) var sessionAccess: SessionAccess
     var showSessionPermissions: () -> Void = {}
+    var showComposer: () -> Void = {}
+    @Published var compactComposer: Bool {
+        didSet { defaults.set(compactComposer, forKey: "compactComposer") }
+    }
+    var composerPosition: CommandBox.Position {
+        didSet { defaults.set(composerPosition.rawValue, forKey: "composerPosition") }
+    }
     private var accessTimer: Timer?
     private(set) var sessionEnded = false
 
@@ -495,6 +503,8 @@ final class AppState: ObservableObject {
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
         sessionAccess = SessionAccess(from: store)
+        compactComposer = store.object(forKey: "compactComposer") as? Bool ?? true
+        composerPosition = CommandBox.Position(rawValue: store.string(forKey: "composerPosition") ?? "") ?? .center
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
@@ -680,13 +690,14 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: microphoneOpen)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: microphoneOpen, watching: live)
     }
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal,
+                             microphone: microphoneOpen || (!menuBarActivity.isActive && microphoneAllowed))
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.

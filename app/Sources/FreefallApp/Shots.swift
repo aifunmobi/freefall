@@ -29,6 +29,8 @@ enum Shots {
         let state = sample()
         let w: NSWindow
         switch name {
+        case "composer":
+            w = ComposerPanel(state: state, showDetails: {})
         case "popover", "popover-demo":
             if name == "popover-demo" {  // the Demo model with a Codex CLI signed in
                 state.provider = "Demo"

@@ -161,6 +161,13 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            Button(action: state.showComposer) {
+                Image(systemName: "rectangle.topthird.inset.filled").font(.system(size: 13))
+                    .foregroundStyle(P.ink2).frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open command bar")
+            .help("Open the floating command bar")
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
