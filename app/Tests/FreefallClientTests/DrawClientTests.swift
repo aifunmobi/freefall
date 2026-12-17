@@ -68,6 +68,59 @@ import Testing
         }
     }
 
+    @Test func guidePointsUseTheDrawingStoreAndRespectSecureFields() async throws {
+        let (s, done, _) = session(fields: [CGRect(x: 240, y: 90, width: 120, height: 24)])
+        let store = try #require(s.overlay?.drawing.store)
+        await run(s, done, [#"point 300 100 "Private""#, #"point 160 50 "Hidden label overlaps a password field""#,
+                             #"point 60 300 "Public""#])
+        #expect(done.value.count == 3)
+        #expect(done.value.prefix(2).allSatisfy { $0.1.error?.hasPrefix("draw_secure_field") == true })
+        #expect(done.value.last?.1.ok == true)
+        #expect(store.labels == ["Public"])
+        #expect(s.executor.postedCount == 0)
+        await run(s, done, ["clear"])
+        #expect(store.labels.isEmpty)
+    }
+
+    @Test func drawingChecksTextExtentsAndAdjacentLabels() {
+        let screen = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let area = CGRect(x: 120, y: 220, width: 60, height: 28)
+        let text = "A label extending to the right of its target"
+        for shape in [DrawShape.box, .text, .label] {
+            let item = DrawItem(spec: DrawSpec(shape: shape, text: text),
+                                place: DrawPlacement(rect: area, anchor: CGPoint(x: 150, y: 230)), start: 0)
+            let field = CGRect(x: 212, y: 228, width: 44, height: 22)
+            #expect(!SecureFields.covers(item.place, shape: shape, fields: [field]))
+            #expect(SecureFields.covers(item, fields: [field], bounds: screen, pointer: .zero))
+            #expect(!SecureFields.covers(item, fields: [field.offsetBy(dx: 0, dy: 180)], bounds: screen, pointer: .zero))
+        }
+    }
+
+    @Test func noDesktopLookupForSyntheticOrUnboundPrivateDrawing() async throws {
+        for demo in [false, true] {
+            var cfg = SessionConfig()
+            cfg.inputTap = false
+            cfg.mode = .dryRun
+            cfg.captureEnabled = !demo
+            cfg.blankFrames = demo
+            cfg.captureMode = .app
+            cfg.targetApp = "FixtureApp"
+            let s = ClientSession(config: cfg, overlay: OverlayController())
+            s.latest = m
+            s.drawLookup = { _, _, _ in
+                Issue.record("Unexpected desktop lookup")
+                return (nil, [])
+            }
+            let done = Box<[(String, ExecOutcome)]>([])
+            s.events.commandDone = { c, out in done.value.append((c.line, out)) }
+            await run(s, done, [#"point 50 50 "Field""#, #"box 10 10 100 30 "Name""#], mode: "dry-run")
+            #expect(done.value.count == 2)
+            #expect(done.value.allSatisfy { demo ? $0.1.ok : $0.1.error == "stale_target" })
+            #expect(s.executor.postedCount == 0)
+            s.close()
+        }
+    }
+
     @Test func neverOverAPasswordField() async {
         // The fake app has a password field at 150,100 (global points): line 300 100 in frame px.
         let (s, done, _) = session(fields: [CGRect(x: 240, y: 90, width: 120, height: 24)])

@@ -299,7 +299,9 @@ enum DrawRenderer {
             x += 18
         }
         let t = c.resolve(Text(text).font(Font(DrawMetrics.labelFont)).foregroundColor(.white))
-        c.draw(t, at: CGPoint(x: x, y: r.midY), anchor: .leading)
+        // Use the measured width so a long label wraps inside its pill.
+        let box = CGRect(x: x, y: r.minY + 4, width: max(1, r.maxX - x - 8), height: r.height - 8)
+        c.draw(t, in: box)
     }
 
     static func text(_ s: String, at p: CGPoint, color: Color, in c: inout GraphicsContext) {

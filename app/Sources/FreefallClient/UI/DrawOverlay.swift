@@ -21,6 +21,11 @@ public final class DrawingStore: ObservableObject {
 
     public var items: [DrawItem] { board.items }
 
+    /// Guide labels now live in the drawing layer alongside boxes and arrows.
+    public var labels: [String] {
+        items.compactMap { $0.spec.shape == .label ? $0.spec.text : nil }
+    }
+
     /// Add a drawing. Throws `draw_limit` (too many kept or on screen) or `draw_paused`.
     public func add(_ item: DrawItem, element: AXNode? = nil) throws {
         if paused { throw DrawError.limit("draw_paused: the user turned drawing off") }
@@ -496,6 +501,33 @@ public enum SecureFields {
             stack.append(contentsOf: n.children)
         }
         return out
+    }
+
+    /// Labels often extend well beyond a target or a badge. Reuse the
+    /// renderer’s font, placement and wrapping for the second check.
+    static func covers(_ item: DrawItem, fields: [CGRect], bounds: CGRect?, pointer: CGPoint) -> Bool {
+        guard !fields.isEmpty else { return false }
+        let spec = item.spec, p = item.place
+        if covers(p, shape: spec.shape, fields: fields) { return true }
+        let extra: CGRect
+        switch spec.shape {
+        case .card, .answer:
+            guard let bounds else { return true }
+            extra = DrawMetrics.cardRect(for: item, bounds: bounds, pointer: pointer)
+        case .text:
+            let size = DrawMetrics.textSize(spec.text ?? "", font: DrawMetrics.textFont, width: 10000)
+            extra = CGRect(x: p.anchor.x, y: p.anchor.y - size.height / 2,
+                           width: size.width + DrawMetrics.markSpan, height: size.height)
+        case .label:
+            extra = DrawMetrics.labelRect(spec.text ?? "", icon: spec.icon, at: p.anchor)
+        default:
+            guard let text = spec.text, !text.isEmpty else { return false }
+            var anchor = DrawMetrics.labelAnchor(for: item, bounds: bounds)
+            let icon = spec.shape == .step ? spec.icon : nil
+            if icon != nil { anchor.x += 9 }
+            extra = DrawMetrics.labelRect(text, icon: icon, at: anchor)
+        }
+        return fields.contains { $0.intersects(extra.insetBy(dx: -1, dy: -1)) }
     }
 
     /// True when the drawing's ink would cover part of a password field.

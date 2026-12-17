@@ -36,25 +36,19 @@ import UniformTypeIdentifiers
         return dir.appendingPathComponent(name)
     }
 
-    func run(_ path: String, _ args: [String]) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        try p.run()
-        p.waitUntilExit()
-    }
-
     /// FixtureApp's process and its window in global points.
     func launchFixture() async throws -> (NSRunningApplication, CGRect) {
-        try run("/usr/bin/pkill", ["-x", "FixtureApp"])
-        try run("/usr/bin/open", ["-g", "-n", Self.fixture])
+        let app = try await TestFixture.launch(Self.fixture)
+        var ready = false
+        defer { if !ready { app.terminate() } }
         for _ in 0..<50 {
             try await Task.sleep(nanoseconds: 100_000_000)
-            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "ai.freefall.fixture").first else { continue }
+            guard !app.isTerminated else { break }
             let info = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]) ?? []
             let rows = info.filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier
                 && ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 }
             if let b = rows.first?[kCGWindowBounds as String] as? [String: CGFloat], (b["Width"] ?? 0) > 100 {
+                ready = true
                 return (app, CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
             }
         }
@@ -79,7 +73,11 @@ import UniformTypeIdentifiers
         p.executableURL = URL(fileURLWithPath: BrainProcessTests.venvPython)
         p.arguments = ["-c", "import sys; from freefall.cli import main; sys.exit(main())",
                        "serve", "--port", String(port), "--provider", "fake:scripted", "--decider", "local"]
-        var env = Self.env.filter { !$0.key.hasSuffix("_API_KEY") }  // no key reaches this brain
+        let home = URL(fileURLWithPath: "/tmp").appendingPathComponent("freefall-guide-\(UUID())")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        p.terminationHandler = { _ in try? FileManager.default.removeItem(at: home) }
+        var env = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
         env["PYTHONPATH"] = Self.root + "/src"
         env["FREEFALL_FAKE_SCRIPT_FILE"] = script.path
         p.environment = env
@@ -88,7 +86,10 @@ import UniformTypeIdentifiers
         let h = try FileHandle(forWritingTo: log)
         p.standardOutput = h
         p.standardError = h
-        try p.run()
+        do { try p.run() } catch {
+            try? FileManager.default.removeItem(at: home)
+            throw error
+        }
         return p
     }
 
@@ -125,14 +126,17 @@ import UniformTypeIdentifiers
         """.write(to: script, atomically: true, encoding: .utf8)
         let port = BrainProcessTests().freePort()
         let brain = try startBrain(port: port, script: script)
-        defer { brain.terminate() }
-        await waitUntil(15) { BrainProcess.listening(host: "127.0.0.1", port: port) }
-        #expect(BrainProcess.listening(host: "127.0.0.1", port: port))
+        defer { if brain.isRunning { brain.terminate() } }
+        let socket = try #require(brain.environment?["HOME"]) + "/.freefall/control-\(port).sock"
+        await waitUntil(15) { !brain.isRunning || FileManager.default.fileExists(atPath: socket) }
+        try #require(brain.isRunning && FileManager.default.fileExists(atPath: socket))
 
         var cfg = SessionConfig()
         cfg.brainURL = URL(string: "ws://127.0.0.1:\(port)/v1/session")!
         cfg.mode = .guide
-        cfg.targetApp = "FixtureApp"
+        cfg.targetApp = TestFixture.bundleID
+        cfg.inputTap = false
+        cfg.sendsMicrophone = false
         cfg.captureEnabled = false  // the synthetic frame below stands in for capture
         let overlay = OverlayController()  // never shown: no window, the model still flies
         let s = ClientSession(config: cfg, overlay: overlay)
@@ -179,7 +183,12 @@ import UniformTypeIdentifiers
         overlay.model.advance(pointer: .zero, now: BuddyModel.now + 1.5)
         let tip = overlay.model.pose.tip
         #expect(abs(tip.x - center.x) < 1 && abs(tip.y - center.y) < 1, "landed at \(tip), field centre \(center)")
-        #expect(overlay.model.ink.contains { $0.shape == "label" && $0.text == "Search here" })
+        let drawings = overlay.drawing.store
+        #expect(drawings.labels == ["Search here"])
+        let outline = try #require(drawings.items.first { $0.spec.shape == .box })
+        #expect(outline.place.rect == frame.insetBy(dx: -4, dy: -4))
+        let label = try #require(drawings.items.first { $0.spec.shape == .label })
+        #expect(label.place.anchor.x == center.x && label.place.anchor.y > frame.maxY)
         print("guide e2e: field \(frame), overlay landed at \(tip), label \"Search here\", lines \(sent)")
 
         // FixtureApp is untouched.

@@ -1263,33 +1263,83 @@ public final class ClientSession {
         }
     }
 
-    /// Show a point or `clear`. The overlay flies, the real pointer never moves.
-    /// Draw lines go through `runDraw`, which can refuse them.
-    func show(_ c: Command, mapping: Mapping?, outcome out: ExecOutcome) {
-        guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else { return }
-        events.guide(mark)
-        guard let o = overlay else { return }
-        let store = o.drawing.store
-        let now = BuddyModel.now
-        switch mark.kind {
-        case "clear":
-            o.model.clearInk()
-            store.clear(byUser: false)
-        case "point":
-            guard let p = mark.point else { return }
+    private typealias DrawingWindow = (id: UInt32, origin: CGPoint, pid: pid_t)
+
+    /// Points and drawing commands share the same process and password-field
+    /// checks. Never fall back to a different app after a private target exits.
+    private func withDrawingContext(_ cmd: WireCommand, at point: CGPoint, elementPID: pid_t?,
+                                    ticket: UUID, free: Bool = false,
+                                    render: @escaping (DrawingWindow?, [CGRect]) -> Void) {
+        guard !config.synthetic, !free else { render(nil, []); return }
+        let target = config.targetApp
+        let bound = config.isPrivate ? capturer?.bound : nil
+        let capture = captureID
+        if config.isPrivate && bound == nil {
+            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+            return
+        }
+        axWork.async { [weak self] in
+            guard let self, self.generation == ticket, self.accessValid else { return }
+            let pid = target == nil ? elementPID : AXSearch.app(target: target, bound: bound)?.processIdentifier
+            let invalid = (target != nil && pid == nil) || (elementPID != nil && elementPID != pid)
+            let found = invalid ? (window: nil, fields: [CGRect]()) : self.drawLookup(point, pid, elementPID == nil)
+            // A private drawing must never follow another app's window.
+            let owner = found.window?.pid
+            let window = pid == nil || owner == pid ? found.window : nil
+            DispatchQueue.main.async {
+                guard self.generation == ticket, self.accessValid else { return }
+                guard !invalid, capture == self.captureID, self.captureLostAt == nil else {
+                    self.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                    return
+                }
+                render(window, found.fields)
+            }
+        }
+    }
+
+    /// A Guide point can add both an outline and a label. Check the full
+    /// footprint before flying or publishing the mark. Clear never reads AX.
+    func show(_ cmd: WireCommand, _ c: Command, mapping: Mapping?, outcome out: ExecOutcome,
+              elementPID: pid_t? = nil, ticket: UUID) {
+        guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else {
+            finish(cmd, out)
+            return
+        }
+        guard let o = overlay, let p = mark.point, mark.kind == "point" else {
+            events.guide(mark)
+            if mark.kind == "clear" {
+                overlay?.model.clearInk()
+                overlay?.drawing.store.clear(byUser: false)
+            }
+            finish(cmd, out)
+            return
+        }
+        withDrawingContext(cmd, at: p, elementPID: elementPID, ticket: ticket) { [weak self] _, fields in
+            guard let self else { return }
+            let store = o.drawing.store
+            let now = BuddyModel.now
+            let rect = mark.rect ?? CGRect(origin: p, size: .zero)
+            var touched = rect.insetBy(dx: -8, dy: -8)
+            var drawings: [DrawItem] = []
+            if !store.paused, rect.width > 2, rect.height > 2 {
+                let place = DrawPlacement(rect: rect.insetBy(dx: -4, dy: -4))
+                drawings.append(DrawItem(spec: DrawSpec(shape: .box), place: place, start: now))
+            }
+            if !store.paused, let label = mark.label, !label.isEmpty {
+                let anchor = CGPoint(x: p.x, y: max(p.y + 34, rect.maxY + 8))
+                let bounds = DrawMetrics.labelRect(label, icon: nil, at: anchor)
+                let place = DrawPlacement(rect: bounds, anchor: anchor)
+                drawings.append(DrawItem(spec: DrawSpec(shape: .label, text: label), place: place, start: now))
+                touched = touched.union(bounds)
+            }
+            guard !fields.contains(where: { $0.intersects(touched) }) else {
+                self.finish(cmd, ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
+                return
+            }
+            self.events.guide(mark)
             o.model.point(to: p)
-            var below = p.y + 34  // under the companion, which lands on the point
-            if let r = mark.rect, r.width > 2, r.height > 2 {  // an element: outline it too
-                try? store.add(DrawItem(spec: DrawSpec(shape: .box), place: DrawPlacement(rect: r.insetBy(dx: -4, dy: -4)), start: now))
-                below = max(below, r.maxY + 8)
-            }
-            if let label = mark.label, !label.isEmpty {
-                try? store.add(DrawItem(spec: DrawSpec(shape: .label, text: label),
-                                        place: DrawPlacement(rect: CGRect(origin: p, size: .zero), anchor: CGPoint(x: p.x, y: below)),
-                                        start: now))
-            }
-        default:
-            break
+            for item in drawings { try? store.add(item) }
+            self.finish(cmd, out)
         }
     }
 
@@ -1334,47 +1384,38 @@ public final class ClientSession {
             done(ExecOutcome(ok: false, error: "draw_paused: the user turned drawing off", via: "none"))
             return
         }
-        let target = config.targetApp
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
-        axWork.async { [weak self] in
-            // The window it sits on (it follows that window), and that app's
-            // password fields: frames only, never values, never sent.
+        withDrawingContext(cmd, at: center, elementPID: element?.node.pid, ticket: ticket, free: free) { [weak self] win, fields in
             guard let self else { return }
-            let pid = target.flatMap { Apps.find($0)?.processIdentifier } ?? element?.node.pid
-            let found = free ? (window: nil, fields: []) : self.drawLookup(center, pid, element == nil)
-            let win = found.window
-            let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
-            DispatchQueue.main.async {
-                guard self.generation == ticket, self.accessValid else { return }
-                if covers {
-                    done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
-                    return
-                }
-                var start = BuddyModel.now
-                var drawTime = 0.45
-                if spec.shape.isInk || spec.shape == .stroke {
-                    let speed = Double(spec.speed ?? (spec.shape == .marker ? 900 : spec.shape == .stroke ? 1400 : 700))
-                    drawTime = Polyline.duration(place.points, speed: speed)
-                    if spec.shape.isInk { start += o.model.trace(place.points, duration: drawTime) }
-                }
-                let item = DrawItem(spec: spec, place: place, start: start, drawTime: drawTime, window: win?.id,
-                                    onElement: element != nil)
-                do {
-                    try store.add(item, element: element?.node)
-                } catch DrawError.limit(let why) {
-                    done(ExecOutcome(ok: false, error: why, via: "none"))
-                    return
-                } catch {
-                    done(ExecOutcome(ok: false, error: "draw_limit", via: "none"))
-                    return
-                }
-                if let w = win { o.drawing.anchor(window: w.id, origin: w.origin) }
-                self.events.guide(GuideMark(kind: spec.shape.rawValue,
-                                            point: spec.shape == .arrow || spec.shape == .line ? place.points.last : place.anchor,
-                                            rect: place.rect, label: spec.text))
-                done(ExecOutcome(ok: true, via: "overlay", postedAt: self.clock.now(), cursor: place.anchor))
+            let preview = DrawItem(spec: spec, place: place, start: 0, onElement: element != nil)
+            if SecureFields.covers(preview, fields: fields, bounds: bounds, pointer: pointer) {
+                done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
+                return
             }
+            var start = BuddyModel.now
+            var drawTime = 0.45
+            if spec.shape.isInk || spec.shape == .stroke {
+                let speed = Double(spec.speed ?? (spec.shape == .marker ? 900 : spec.shape == .stroke ? 1400 : 700))
+                drawTime = Polyline.duration(place.points, speed: speed)
+                if spec.shape.isInk { start += o.model.trace(place.points, duration: drawTime) }
+            }
+            let item = DrawItem(spec: spec, place: place, start: start, drawTime: drawTime, window: win?.id,
+                                onElement: element != nil)
+            do {
+                try store.add(item, element: element?.node)
+            } catch DrawError.limit(let why) {
+                done(ExecOutcome(ok: false, error: why, via: "none"))
+                return
+            } catch {
+                done(ExecOutcome(ok: false, error: "draw_limit", via: "none"))
+                return
+            }
+            if let w = win { o.drawing.anchor(window: w.id, origin: w.origin) }
+            self.events.guide(GuideMark(kind: spec.shape.rawValue,
+                                        point: spec.shape == .arrow || spec.shape == .line ? place.points.last : place.anchor,
+                                        rect: place.rect, label: spec.text))
+            done(ExecOutcome(ok: true, via: "overlay", postedAt: self.clock.now(), cursor: place.anchor))
         }
     }
 
@@ -1460,8 +1501,8 @@ public final class ClientSession {
                 runDraw(cmd, d, mapping: mapping, element: nil, ticket: ticket)
                 return
             }
-            if out.ok { show(command, mapping: mapping, outcome: out) }
-            finish(cmd, out)
+            if out.ok { show(cmd, command, mapping: mapping, outcome: out, ticket: ticket) }
+            else { finish(cmd, out) }
             return
         }
         // The action runs now; the Drop flies to the target alongside it.
@@ -1505,8 +1546,11 @@ public final class ClientSession {
                     self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
                 }
-                if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
-                self.finish(cmd, out)
+                if out.ok, command.isShow {
+                    self.show(cmd, command, mapping: mapping, outcome: out, elementPID: entry.ref.pid, ticket: ticket)
+                } else {
+                    self.finish(cmd, out)
+                }
             }
         }
     }

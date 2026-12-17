@@ -21,23 +21,8 @@ import Testing
         env["FREEFALL_E2E_TRANSIENT"] == "1" && FileManager.default.fileExists(atPath: fixture) && AXIsProcessTrusted()
     }
 
-    func run(_ path: String, _ args: [String]) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        try p.run()
-        p.waitUntilExit()
-    }
-
     func launch(_ scenario: String) async throws -> NSRunningApplication {
-        try run("/usr/bin/pkill", ["-x", "FixtureApp"])
-        try await Task.sleep(nanoseconds: 300_000_000)
-        try run("/usr/bin/open", ["-g", "-n", "--env", "FIXTURE_SCENARIO=\(scenario)", Self.fixture])
-        for _ in 0..<50 {
-            try await Task.sleep(nanoseconds: 100_000_000)
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "ai.freefall.fixture").first { return app }
-        }
-        throw CocoaError(.featureUnsupported)
+        try await TestFixture.launch(Self.fixture, scenario: scenario)
     }
 
     /// The whole main display: the popover and the menu may reach past the window.
