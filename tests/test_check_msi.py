@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -168,6 +169,18 @@ def pe(imports: list[str], delay: list[str] = (), *, pe32: bool = False) -> byte
         struct.pack_into("<II", head, dd + 8 * 13, va + 0x80, 32 * (len(delay) + 1))
     struct.pack_into("<8sIIII", head, opt + opt_size, b".idata", len(sec), va, len(sec), raw)
     return bytes(head + sec)
+
+
+def stage_msi_checkout(root: Path) -> tuple[Path, Path]:
+    """Stage the real import validator beside the script and a PE fixture."""
+    script = Path("clients/windows/packaging/build-msi.ps1")
+    for source in (script, Path("scripts/ci/check_msi.py")):
+        (root / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / source, root / source)
+    client = root / "clients/target/release/freefall-windows.exe"
+    client.parent.mkdir(parents=True)
+    client.write_bytes(pe(["KERNEL32.dll"]))
+    return root / script, client
 
 
 def test_the_client_must_not_need_the_visual_cpp_runtime():

@@ -23,6 +23,7 @@ The severity reflects potential user impact. The examples below are regression c
 | Medium | Fixture scripts could interfere with another copy of the test app or leave a control endpoint behind. | Isolate test homes, processes, ports and sockets. Refuse a second fixture instead of stopping unrelated instances. |
 | Medium | A checkout could pick a different installed brain. Updating could unexpectedly replace the fork. | Prefer the checkout's matching environment. Mark upstream replacements in the updater and require explicit confirmation. See `BrainLaunchTests`, `UpdateSettingsTests` and `test_update.py`. |
 | Maintenance | Type checks skipped function bodies and were advisory. A number of failures only appeared in test isolation, setup cancellation or inconsistent platform parsers. | Type-check unannotated bodies, enforce the result in `make ci`, isolate test homes, serialize cancellation during model setup and compare common command fixtures. See `SpeechModelsTests`, `test_lines_parity_fixture.py` and [the CI targets](Makefile). |
+| Medium | PowerShell staging tests lacked the current installer’s validation script. Two Windows tests assumed Unix permission bits and one assumed a 10 ms timer. | Stage the real import checker and a minimal client image, pass the running Python executable, test write denial across platforms and wait for actual frame decisions. Check **test_msi_paths.py**, **test_msi_rustflags.py**, **test_doctor_data_folder.py** and **test_live_burst.py**. |
 
 ## Desktop recording and duplication review
 
@@ -95,7 +96,7 @@ The offline benchmark used the Python brain on Apple silicon with recorded speec
 
 The still-screen runs used voice activity detection. The changing-screen runs used a simulated release 180 ms after speech, with the screen changing every 250 ms. Both configurations used a fixed seed and simulated transcription, planning and decision latency. The two columns exercise different settings. They do not isolate the effect of screen motion or measure a live model.
 
-The [hosted CI run for the first fork build](https://github.com/aifunmobi/freefall/actions/runs/50136602183) also passed the Windows client and desktop tests, Windows installer build and install check, Linux X11 and accessibility tests against two GTK windows, PipeWire build and Linux AppImage packaging. These jobs ran on GitHub-hosted machines. The later browser navigation change is specific to the Mac app.
+The [hosted CI run for the first fork build](https://github.com/aifunmobi/freefall/actions/runs/50136602183) also passed the Windows client and desktop tests, Windows installer build and install check, Linux X11 and accessibility tests against two GTK windows, PipeWire build and Linux AppImage packaging. These jobs ran on GitHub-hosted machines. The first run also exposed the PowerShell and Windows test issues above. After fixing those tests, 65 targeted checks passed on this Mac with portable PowerShell, with only the Windows command-shell check skipped. The frame retry case also passed 250 times on independent event loops. GitHub reported that its four Mac jobs could not obtain runners. The local Mac runs included the later browser navigation change.
 
 ### Mac desktop checks
 

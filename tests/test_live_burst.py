@@ -134,16 +134,39 @@ def test_resolver_retries_when_a_changed_frame_arrives(monkeypatch):
         ring = FrameRing()
         ring.push(Frame(screen(1), 64, 40, 0.0))
         answers = [[], [], [target]]
-        query = AsyncMock(side_effect=lambda: answers.pop(0))
+        queried = asyncio.Event()
+        heartbeat_checked = asyncio.Event()
+        heartbeat_matches = []
+        wait_for_frame = ring.wait_for
+
+        def answer():
+            queried.set()
+            return answers.pop(0)
+
+        async def observed_wait(predicate, timeout):
+            def matches(frame):
+                result = predicate(frame)
+                if not frame.changed:
+                    heartbeat_matches.append(result)
+                    heartbeat_checked.set()
+                return result
+
+            return await wait_for_frame(matches, timeout)
+
+        # Synchronize on actual queries and the heartbeat decision. On
+        # Windows a 10 ms sleep can expire before the frame waiter resumes.
+        monkeypatch.setattr(ring, "wait_for", observed_wait)
+        query = AsyncMock(side_effect=answer)
         resolver = Resolver(query, None, ring.newest, ring=ring)
         lookup = asyncio.create_task(resolver.find("Open button", wait_s=30))
-        await real_sleep(0.01)
+        await asyncio.wait_for(queried.wait(), 2)
+        queried.clear()
         assert query.await_count == 1 and not lookup.done()
-        ring.push(Frame(screen(1), 64, 40, 0.1, changed=False))  # a heartbeat: no retry
-        await real_sleep(0.01)
-        assert query.await_count == 1
-        ring.push(Frame(screen(2), 64, 40, 0.2))  # the screen changed: look again now
-        await real_sleep(0.01)
+        ring.push(Frame(screen(1), 64, 40, 0.1, changed=False))
+        await asyncio.wait_for(heartbeat_checked.wait(), 2)
+        assert heartbeat_matches == [False] and query.await_count == 1
+        ring.push(Frame(screen(2), 64, 40, 0.2))
+        await asyncio.wait_for(queried.wait(), 2)
         assert query.await_count == 2
         ring.push(Frame(screen(3), 64, 40, 0.3))
         found = await asyncio.wait_for(lookup, 1)
