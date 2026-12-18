@@ -101,6 +101,16 @@ struct WorkflowRecordingTests {
             #expect(!button.eligible)
         }
         button.name = "Inspector"
+        for id in ["OK", "signIn", "log-out", "sign_out", "Ｓｅｎｄ", "delete_item", "Yes"] {
+            button.identifier = id
+            #expect(!button.eligible)
+        }
+        button.identifier = "showNavigator"
+        for label in ["Löschen", "Überweisen", "Enviar", "Supprimer", "OK…", "✓"] {
+            button.name = label
+            #expect(!button.eligible)
+        }
+        button.name = "Inspector"
         button.identifier = ""
         #expect(!button.eligible)
         button.identifier = "id"

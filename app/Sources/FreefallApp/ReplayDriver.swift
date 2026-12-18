@@ -206,7 +206,8 @@ final class ReplayDriver {
                 let node = try await Task.detached(priority: .userInitiated) { try button.resolve(pid: owner) }.value
                 try Task.checkCancellation()
                 try validate()
-                guard pid(button.bundle) == owner, node.pid == owner, node.identifier == button.identifier,
+                guard pid(button.bundle) == owner, SecureFieldMask.shared.verdict(.app(owner)) == .mask([]),
+                      node.pid == owner, node.role == kAXButtonRole, node.identifier == button.identifier,
                       (node.title.isEmpty ? node.label : node.title) == button.name, node.enabled,
                       WorkflowButton.validHierarchy(node), node.perform(kAXPressAction) else {
                     throw WorkspaceProblem("The app couldn’t press “\(button.name)”. Check the window before trying again.")

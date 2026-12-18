@@ -581,18 +581,29 @@ def test_window_command_requires_exact_request(phrase):
     assert instant.match(phrase, platform="macos") is None
 
 
-def test_mac_fill_dispatch_without_model(monkeypatch):
+@pytest.mark.parametrize("mode", ["drive", "dry-run"])
+@pytest.mark.parametrize(
+    "phrase,chord",
+    [
+        ("Make this window full size.", "fn+control+f"),
+        ("Move this window to the left side of the screen.", "fn+control+left"),
+        ("Tile the window on the right", "fn+control+right"),
+        ("Minimize this window", "cmd+m"),
+        ("Center this window", "fn+control+c"),
+    ],
+)
+def test_mac_window_speech_dispatch_without_model(monkeypatch, mode, phrase, chord):
     as_brain_host(monkeypatch, "macos")
     NoNetwork(monkeypatch)
 
     async def run():
-        async with client("drive") as (ws, s):
+        async with client(mode) as (ws, s):
             s.platform = "macos"
-            await send(ws, "input.text.append", text="Make this window full size.")
+            await s.listen(b"", transcript=phrase)
             safety = await until(ws, "computer.safety.finished")
             assert safety["outcome"] == "allow"
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "press fn+control+f" and c["mode"] == "drive"
+            assert c["line"] == "press " + chord and c["mode"] == mode
             await ack(ws, c)
             await until(ws, "task.updated", state="done")
             await asyncio.wait_for(s.job, 1)

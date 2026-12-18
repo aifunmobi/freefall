@@ -464,7 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         if state.live {
             item("Stop Live voice", #selector(stopVoice))
         } else {
-            item("Start Live voice", #selector(startVoice), enabled: state.canStartLive)
+            item(state.liveMenuTitle, #selector(startVoice), enabled: state.canStartLive)
         }
         if state.desktop.activity == .recording {
             item("Finish recording", #selector(finishRecording))

@@ -44,7 +44,11 @@ struct SettingsView: View {
             }
             .navigationSplitViewColumnWidth(170)
         } detail: {
-            Group {
+            VStack(spacing: 0) {
+                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
+                    .background(Color(nsColor: .windowBackgroundColor))
                 switch pane ?? .general {
                 case .general: general
                 case .models: models
@@ -57,11 +61,6 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
-            }
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
@@ -72,6 +71,14 @@ struct SettingsView: View {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, controlAllowed: state.controlAllowed).frame(width: 320)
+                }
+                if !state.driveConsent {
+                    Text("To use Drive, turn on Allow Drive mode under Safety below.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else if !state.controlAllowed {
+                    Button("Review computer control and Input Monitoring in Session permissions…") {
+                        state.showSessionPermissions()
+                    }
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Action speed", selection: $state.actionSpeed) {
@@ -84,9 +91,11 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle(isOn: $state.compactComposer) {
-                    Text("Open the compact command bar with the shortcut")
-                    Text("Drag the drop to a top corner. The menu-bar icon still opens all controls.")
-                        .font(T.callout).foregroundStyle(P.ink2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Open the compact command bar with the shortcut")
+                        Text("Drag the Freefall icon to move the bar. The menu bar still opens all controls.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
@@ -330,12 +339,17 @@ struct SettingsView: View {
     }
 
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
-        LabeledContent(name) {
-            HStack {
-                Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button(button, action: action)
-            }
+        HStack {
+            Text(name)
+            Spacer()
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(ok ? P.landed : P.ink3)
+                .accessibilityHidden(true)
+            Button(button, action: action)
+                .accessibilityLabel("\(button) \(name)")
+                .accessibilityValue(ok ? "Granted" : "Not granted")
         }
+        .accessibilityElement(children: .contain)
     }
 
     var shortcuts: some View {

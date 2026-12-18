@@ -844,6 +844,14 @@ final class AppState: ObservableObject {
         desktopActivity != nil || microphoneOpen || live || current != nil || menuBarActivity.isActive || status == .connecting
             || waitingForTalk || startingText != nil || !pendingText.isEmpty || session?.inputUnfinished == true || overlay.model.confirm != nil
     }
+    var liveMenuTitle: String {
+        if desktopOpen { return "Live unavailable while a library is open" }
+        if !microphoneAllowed { return "Live unavailable · Review session permissions" }
+        if voiceKeptLocal || voiceStaysLocal { return "Live unavailable · Local speech is on" }
+        if listening || waitingForTalk { return "Live unavailable · Finish push to talk first" }
+        return "Start Live voice"
+    }
+
     var canStartLive: Bool {
         !desktopOpen && onboarded && !firstLook && !live && !listening && !waitingForTalk && startingText == nil && pendingText.isEmpty
             && microphoneAllowed && !voiceKeptLocal && !voiceStaysLocal
@@ -2068,7 +2076,14 @@ enum HistoryStore {
     }
 
     static func load(from file: URL) -> [TaskRecord] {
-        guard let d = try? Data(contentsOf: file),
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_nlink == 1, info.st_size <= historyLimit else { return [] }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let d = try? handle.read(upToCount: historyLimit + 1), d.count == info.st_size,
               var tasks = try? JSONDecoder().decode([TaskRecord].self, from: d) else { return [] }
         // For a run interrupted by a crash the last file update is the last
         // known activity. Reopening the app must not keep extending its duration.
@@ -2084,7 +2099,25 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        try? write(TaskBook.retainingHistory(t, session: session), to: url)
+    }
+
+    private static let historyLimit = 32 * 1024 * 1024
+
+    /// The record can contain commands and dictated requests. Never publish
+    /// a file with the default group or world read bits, even briefly.
+    static func write(_ tasks: [TaskRecord], to file: URL) throws {
+        let data = try JSONEncoder().encode(tasks)
+        guard data.count <= historyLimit else { throw CocoaError(.fileWriteOutOfSpace) }
+        let folder = open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { close(folder) }
+        let temp = ".history-\(UUID()).tmp"
+        let fd = openat(folder, temp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        defer { close(fd); unlinkat(folder, temp, 0) }
+        try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: data)
+        guard renameat(folder, temp, folder, file.lastPathComponent) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 }
 

@@ -131,3 +131,22 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(loaded.steps.first?.text == "Dry run · click 10 20")
     #expect(loaded.title == old.title && loaded.notes == old.notes)
 }
+
+@Test func historyIsPrivateAndDoesNotReadThroughLinks() throws {
+    let fm = FileManager.default
+    let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: folder) }
+    let path = folder.appendingPathComponent("history.json")
+    let other = folder.appendingPathComponent("another.json")
+    let task = TaskRecord(id: "1", title: "example", state: "done", started: Date(), mode: "drive")
+    try HistoryStore.write([task], to: other)
+    try fm.createSymbolicLink(at: path, withDestinationURL: other)
+    #expect(HistoryStore.load(from: path).isEmpty)
+    try HistoryStore.write([], to: path)
+    #expect(HistoryStore.load(from: other).first?.title == "example")
+    try HistoryStore.write([task], to: path)
+    let mode = try fm.attributesOfItem(atPath: path.path)[.posixPermissions] as? NSNumber
+    #expect(mode?.intValue == 0o600)
+    #expect(HistoryStore.load(from: path).first?.title == "example")
+}

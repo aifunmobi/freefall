@@ -160,3 +160,10 @@ final class MemoryDefaults: UserDefaults {
         #expect(SystemShortcuts.note(controlSpace).contains("switches the keyboard input source"))
     }
 }
+
+@Test func warningFollowsActiveInputSourceBindingWithoutHidingDuplicateShortcuts() {
+    let talk = Shortcut.defaultTalk
+    #expect(ShortcutRules.registrationConflict(talk, others: [], symbolicHotKeys: nil, keyboardSources: 1) == nil)
+    #expect(ShortcutRules.registrationConflict(talk, others: [], symbolicHotKeys: nil, keyboardSources: 2)?.blocking == false)
+    #expect(ShortcutRules.registrationConflict(talk, others: [talk], symbolicHotKeys: nil, keyboardSources: 1)?.blocking == true)
+}

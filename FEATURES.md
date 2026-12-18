@@ -1,6 +1,6 @@
 # What your Freefall can do
 
-This is the feature inventory for the [Mac fork](https://github.com/aifunmobi/freefall), based on upstream 0.3.0. **Built** means implemented in this checkout. **Partial** names a supported subset. **Preview** features depend on a particular provider or platform. **Planned** items have no shipped control. The [review and verification notes](REVIEW.md) describe the tests and their limits.
+This is the feature inventory for the [Mac fork](https://github.com/aifunmobi/freefall), based on upstream 0.3.0. **Built** means implemented in this checkout. **Partial** names a supported subset. **Preview** features depend on a particular provider or platform. **Planned** items have no shipped control. The [original review](REVIEW.md) and [follow-up review](REVIEW-2026-12-18.md) describe the tests and their limits.
 
 ## Two different ways to repeat work
 
@@ -93,7 +93,7 @@ The first six defaults preserve previous behavior. Freefall's permission choices
 | Modes | Built | **Dry-run** simulates, **Guide** points and explains, **Background** uses supported app controls and **Drive** uses direct input with separate consent. |
 | Action speed | Built in fork | Deliberate, Balanced and Fast change the minimum spacing between applicable model actions. Separate pointer speed settings affect movement. |
 | Guide and drawing | Built | Labels, arrows, circles, highlights and clearing. Visibility and capture controls for drawings. Target and label checks around reported password fields. |
-| Instant commands | Built | Local matching for scrolling, tab switching, zooming, pressing a shortcut, clicking, typing, opening supported targets and selected repeat requests. |
+| Instant commands | Built | On a Mac, try “Make this window full size”, “Center this window”, “Minimize this window” or “Move this window to the left”. Fill and tiling depend on macOS shortcut support. Local matching also covers scrolling, tab switching, zooming, pressing a shortcut, clicking, typing, opening supported targets and selected repeat requests. |
 | Model commands | Built | Streaming move, click, multi-click, drag, scroll, type, press, hold/release, wait, inspect, focus, element actions, open, say, task management and completion. See the [command reference](README.md#command-grammar). |
 | Screen understanding | Built | Changed-frame capture, Retina scaling, display and window coordinates, target-app Accessibility tables, fresh-frame checks and local secure-field masking. Coverage depends on what an app exposes. |
 | Privacy controls | Built | Whole-screen or Private app sharing, recipient disclosure, separate visibility controls for Freefall and its drawings, protected-field checks and eight independent duration settings. |

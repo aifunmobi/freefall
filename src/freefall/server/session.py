@@ -419,10 +419,10 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, force=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if force or value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
@@ -872,7 +872,7 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
-                await self.stop()
+                await self.stop(input_scope=d.get("scope"))
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
@@ -1682,7 +1682,7 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, *, input_scope=None):
         self.stopping = True
         try:
             cancelled = []
@@ -1710,6 +1710,10 @@ class Session:
             await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
+                if input_scope == "user-input":
+                    self.tasks.note("Stopped because mouse or keyboard input took over.", self.current)
+                elif input_scope == "escape":
+                    self.tasks.note("Stopped by the stop control or emergency shortcut.", self.current)
                 self.tasks.done(self.current)
                 self.current = None
         finally:
@@ -1717,7 +1721,9 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
+            # A takeover needs an explicit acknowledgement even if the previous
+            # job was paused and this command arrived without a Thinking label.
+            await self.label("Paused", force=input_scope == "user-input")
             await self.publish_tasks()
 
     async def close(self):

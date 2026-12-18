@@ -234,6 +234,22 @@ import Testing
         #expect(s.executor.postedCount == 0)
     }
 
+    @MainActor @Test func oldListeningCannotAcknowledgeTakeover() {
+        let (s, _) = session()
+        func label(_ value: String) {
+            s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string(value)]))
+        }
+        label("Thinking")
+        #expect(s.acceptsTakeover)
+        s.userInput(.interrupt)
+        label("Listening")
+        label("Working")
+        #expect(!s.acceptsTakeover)
+        label("Paused")
+        label("Thinking")
+        #expect(s.acceptsTakeover)
+    }
+
     /// Every stop path drops a click still waiting on the executor queue, not
     /// only the Stop button: Esc twice, a takeover with the mouse or keyboard,
     /// and a spoken "stop" (the brain answers it with the Paused label).

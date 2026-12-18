@@ -242,3 +242,14 @@ import Testing
         #expect(UserInputTap.observe(.keyDown, key, time: 1)?.x == nil)
     }
 }
+
+@Test func macWindowKeysKeepFnAndControlAndReleaseBoth() throws {
+    for key in ["f", "c", "left", "right", "up", "down"] {
+        let command = try #require(CommandParser.parse("press fn+control+" + key)?.command)
+        var held = HeldState()
+        let events = try EventPlanner.plan(command, mapping: nil, held: &held)
+        let down = try #require(events.first { $0.kind == .keyDown && $0.key == key })
+        #expect(down.flags == 0x0084_0000)
+        #expect(events.last?.flags == 0 && held.isEmpty)
+    }
+}

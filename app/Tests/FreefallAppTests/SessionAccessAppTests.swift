@@ -97,9 +97,46 @@ struct SessionAccessAppTests {
             var access = state.sessionAccess
             access.set(.microphone, to: .off)
             state.applySessionAccess(access)
-            #expect(app.statusMenu().item(withTitle: "Start Live voice")?.isEnabled == false)
+            #expect(state.liveMenuTitle.contains("permissions"))
+            #expect(app.statusMenu().item(withTitle: state.liveMenuTitle)?.isEnabled == false)
             app.startVoice()
             #expect(!state.live && mic.starts == 1)
+        }
+    }
+
+    @Test func localSpeechExplainsWhyLiveIsDisabled() throws {
+        try withApp { state, mic in
+            state.voiceLocal = true
+            let app = AppDelegate(state: state)
+            #expect(state.liveMenuTitle.contains("Local speech"))
+            #expect(app.statusMenu().item(withTitle: state.liveMenuTitle)?.isEnabled == false)
+            app.startVoice()
+            #expect(!state.live && mic.starts == 0)
+        }
+    }
+
+    @Test func settingsPanelsFitInBothAppearances() throws {
+        try withApp { state, _ in
+            let size = NSSize(width: 700, height: 520)
+            for scheme in [ColorScheme.light, .dark] {
+                for pane in [SettingsView.Pane.general, .privacy, .shortcuts] {
+                    let view = SettingsView(state: state, pane: pane).environment(\.colorScheme, scheme)
+                    let host = NSHostingView(rootView: view)
+                    let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
+                                          styleMask: [.borderless], backing: .buffered, defer: false)
+                    window.contentView = host
+                    window.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+                    host.setFrameSize(size)
+                    host.layoutSubtreeIfNeeded()
+                    #expect(host.fittingSize == size)
+                    guard let folder = ProcessInfo.processInfo.environment["FREEFALL_TEST_ARTIFACTS"] else { continue }
+                    let file = "settings-\(pane.rawValue)-\(scheme == .light ? "light" : "dark").png"
+                    let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: rep)
+                    let png = try #require(rep.representation(using: .png, properties: [:]))
+                    try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(file))
+                }
+            }
         }
     }
 

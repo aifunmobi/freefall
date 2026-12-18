@@ -22,13 +22,27 @@ struct WorkflowButton: Equatable, Codable, Sendable {
         guard Self.allowedApp(bundle), WorkspaceSafety.clean(app, max: 160), WorkspaceSafety.clean(name, max: 100),
               WorkspaceSafety.clean(identifier, max: 160), !identifier.contains("@"), !name.contains("@"),
               !identifier.contains("://"), !name.contains("://") else { return false }
-        let label = (name + " " + identifier).lowercased()
+        let fields = [name, identifier].map {
+            $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                       locale: Locale(identifier: "en_US_POSIX"))
+        }
+        // Check each field independently. A native identifier often uses
+        // camel case or separators while the visible label is localized.
+        for field in fields {
+            let words = field.split { !$0.isLetter && !$0.isNumber }
+            guard !words.isEmpty, !words.contains("ok"), !words.contains("yes") else { return false }
+            let compact = words.joined()
+            if ["signin", "signout", "login", "logout", "delete", "transfer", "purchase", "authorize",
+                "loschen", "bezahlen", "uberweisen", "senden", "bestatigen", "supprimer", "envoyer",
+                "eliminar", "enviar", "borrar", "pagar"].contains(where: { compact.contains($0) }) { return false }
+        }
+        let label = fields.joined(separator: " ")
         // User-facing safety net for common irreversible and sensitive actions.
         // This isn't a classifier. The exact app and name are reviewed as well.
         return !["delete", "remove", "erase", "trash", "buy", "purchase", "pay", "transfer", "send", "publish",
                  "post", "share", "submit", "accept", "approve", "grant", "confirm", "unlock", "allow", "install",
                  "run", "execute", "close", "save", "password", "credential", "log in", "sign in", "sign out",
-                 "ok ", "authorize", "continue", "token", "cancel", "quit"].contains { label.contains($0) }
+                 "authorize", "continue", "token", "cancel", "quit"].contains { label.contains($0) }
     }
 
     /// Do not cross a text field, password field or web surface to find a

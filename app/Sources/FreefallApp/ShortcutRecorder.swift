@@ -16,6 +16,11 @@ struct ShortcutRecorder: View {
     @ViewState private var monitor: Any?
     @ViewState private var problem: ShortcutRules.Conflict?
 
+    func conflict(_ shortcut: Shortcut) -> ShortcutRules.Conflict? {
+        ShortcutRules.registrationConflict(shortcut, others: others.compactMap { $0 },
+                                           symbolicHotKeys: AppState.symbolicHotKeys, keyboardSources: AppState.keyboardSources)
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
@@ -28,7 +33,7 @@ struct ShortcutRecorder: View {
                     }
                 }
             }
-            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {
+            if let p = problem ?? current.flatMap(conflict) {
                 Text(p.message).font(T.caption).foregroundStyle(p.blocking ? P.cutaway : P.hold)
                     .multilineTextAlignment(.trailing).frame(maxWidth: 280, alignment: .trailing)
             }
@@ -45,7 +50,7 @@ struct ShortcutRecorder: View {
                 stop()
                 return nil
             }
-            let c = ShortcutRules.conflict(s, others: others.compactMap { $0 })
+            let c = conflict(s)
             problem = c
             if !(c?.blocking ?? false) { onSet(s) }
             stop()

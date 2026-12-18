@@ -124,8 +124,11 @@ def test_nack_stops_pending_and_requires_fresh_frame():
             await until(ws, "computer.commands")
             await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
             await until(ws, "computer.label.updated", label="Paused")
-            await until(ws, "task.updated", state="stopped")
+            stopped = await until(ws, "task.updated", state="stopped")
+            assert stopped["notes"][-1] == "Stopped because mouse or keyboard input took over."
             assert not s.pending and s.job.done()
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "computer.label.updated", label="Paused")
             await send(ws, "input.text.append", text="retry")
             await until(ws, "computer.label.updated", label="Thinking")
             # The ring stamps frames with SessionClock.now(), which on Windows

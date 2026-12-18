@@ -136,7 +136,7 @@ struct ComposerView: View {
                     if state.live {
                         Button("Stop Live voice") { state.setLive(false) }
                     } else {
-                        Button("Start Live voice") { state.setLive(true) }.disabled(!state.canStartLive)
+                        Button(state.liveMenuTitle) { state.setLive(true) }.disabled(!state.canStartLive)
                     }
                     if state.canStopTask {
                         Button("Stop task and hide") { state.stop(); hide() }

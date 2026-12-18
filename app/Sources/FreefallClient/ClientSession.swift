@@ -1112,7 +1112,9 @@ public final class ClientSession {
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
                 if l.label == "Paused" || l.label == "Listening" {
-                    takeoverPending = false
+                    // An older job may have sent Listening before it received
+                    // our interruption. Only Paused acknowledges the stop.
+                    if l.label == "Paused" { takeoverPending = false }
                     halt(nack: nil)
                 }
                 overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)

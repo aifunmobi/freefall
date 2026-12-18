@@ -263,6 +263,13 @@ public enum ShortcutRules {
         Known(combo: "control+option+space", name: "Select the next input source (only with more than one keyboard input source)", blocking: false),
     ]
 
+    public static func registrationConflict(_ shortcut: Shortcut, others: [Shortcut],
+                                            symbolicHotKeys: [String: Any]?, keyboardSources: Int) -> Conflict? {
+        if let rule = conflict(shortcut, others: others), rule.blocking { return rule }
+        guard SystemShortcuts.holds(shortcut, symbolicHotKeys: symbolicHotKeys, keyboardSources: keyboardSources) else { return nil }
+        return Conflict(message: "macOS uses \(shortcut.display) to switch input sources.", blocking: false)
+    }
+
     static let table: [Shortcut: Known] = {
         var t: [Shortcut: Known] = [:]
         for k in known { if let s = Shortcut(k.combo) { t[s] = k } }
