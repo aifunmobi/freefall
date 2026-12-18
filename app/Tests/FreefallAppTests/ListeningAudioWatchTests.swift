@@ -378,3 +378,34 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+@MainActor @Test func shortcutAcknowledgesOneRealStartAndDistinguishesFailure() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var cues = [AppState.TalkCue]()
+    state.playTalkCue = { cues.append($0) }
+    state.startShortcutTalk()
+    state.startShortcutTalk()
+    #expect(state.listening && mic.starts == 1 && cues == [.ready])
+    state.stopListening()
+    mic.startError = MicFailure()
+    state.startShortcutTalk()
+    #expect(!state.listening && cues == [.ready, .unavailable])
+    state.shortcutSounds = false
+    state.startShortcutTalk()
+    #expect(cues == [.ready, .unavailable])
+}
+
+@MainActor @Test func shortcutSignalsFailedConnectionEvenAfterKeyRelease() {
+    let state = watchState(FakeMic())
+    state.status = .connecting
+    state.autoStartBrain = false
+    var cues = [AppState.TalkCue]()
+    state.playTalkCue = { cues.append($0) }
+    state.startShortcutTalk()
+    state.stopListening()
+    state.failPending("Connection refused")
+    state.failPending("stale")
+    #expect(cues == [.ready, .unavailable])
+    #expect(state.answer?.contains("automatically") == true)
+}

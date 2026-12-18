@@ -347,6 +347,8 @@ struct SettingsView: View {
                         if let s { state.companion.talk = s }
                     }
                 }
+                Toggle("Play a sound when push to talk starts", isOn: $state.shortcutSounds)
+                    .help("A click means the microphone opened. A lower sound means the request could not start.")
                 LabeledContent("Open the command box") {
                     ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
                                      clearable: true) { s in

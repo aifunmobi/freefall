@@ -599,6 +599,7 @@ final class AppState: ObservableObject {
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
+        shortcutSounds = d.object(forKey: "shortcutSounds") as? Bool ?? true
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
@@ -1099,6 +1100,11 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
+        if shortcutConnecting && waitingForTalk {
+            if shortcutSounds && !quietSessions { playTalkCue(.unavailable) }
+            let fix = autoStartBrain ? why : "Start the local service or turn on Start the brain automatically in Settings → General."
+            notify(CompanionNotice(short: "Voice connection failed", full: fix), state: .error)
+        }
         if listening { finishListening() }
         discardAudioRoute()
         if !firstLook, demo != .running, let request = pendingText.first { restoreDraft(request) }
@@ -1532,6 +1538,7 @@ final class AppState: ObservableObject {
     // MARK: - Microphone audio arrival
 
     private func discardAudioRoute() {
+        shortcutConnecting = false
         audioWatchLock.withLock {
             audioTarget = nil
             startingTalk = nil
@@ -1541,6 +1548,7 @@ final class AppState: ObservableObject {
     /// Drain the buffered press only to the session it waited for. No new
     /// samples can get in front of the very first one on the wire.
     private func attachAudio(to client: ClientSession) {
+        shortcutConnecting = false
         guard microphoneAllowed else { discardAudioRoute(); return }
         let overflow = audioWatchLock.withLock {
             let pending = startingTalk
@@ -1783,6 +1791,25 @@ final class AppState: ObservableObject {
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
+    }
+
+    @Published var shortcutSounds: Bool {
+        didSet { defaults.set(shortcutSounds, forKey: "shortcutSounds") }
+    }
+    enum TalkCue: String { case ready = "Tink", unavailable = "Basso" }
+    var playTalkCue: (TalkCue) -> Void = { cue in
+        guard let sound = NSSound(named: NSSound.Name(cue.rawValue)) else { NSSound.beep(); return }
+        if sound.isPlaying { sound.stop() }
+        if !sound.play() { NSSound.beep() }
+    }
+    private var shortcutConnecting = false
+
+    /// Only acknowledge a real microphone start, once per press.
+    func startShortcutTalk() {
+        guard !listening else { return }
+        startListening()
+        shortcutConnecting = listening && waitingForTalk
+        if shortcutSounds && !quietSessions { playTalkCue(listening ? .ready : .unavailable) }
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
