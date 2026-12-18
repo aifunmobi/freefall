@@ -544,3 +544,57 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize(
+    "phrase,chord",
+    [
+        ("Make this window full size.", "fn+control+f"),
+        ("Please maximize the current window.", "fn+control+f"),
+        ("Minimize this window", "cmd+m"),
+        ("Center the active window", "fn+control+c"),
+        ("Move this window to the left.", "fn+control+left"),
+        ("Move this window to the left side of the screen.", "fn+control+left"),
+        ("Tile my window on the right half", "fn+control+right"),
+        ("Snap this window to the top", "fn+control+up"),
+        ("Move the window to the bottom", "fn+control+down"),
+    ],
+)
+def test_mac_window_commands(phrase, chord):
+    intent = instant.match(phrase, platform="macos")
+    assert instant.plan(intent, 640, 480) == ["press " + chord]
+    assert parse_line("press " + chord).verb == "press"
+    for other in ("windows", "linux"):
+        assert instant.match(phrase, platform=other) is None
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Do not minimize this window",
+        "Move this window left by 20 pixels",
+        "Make this window full size and quit",
+        "Make this window full screen",
+    ],
+)
+def test_window_command_requires_exact_request(phrase):
+    assert instant.match(phrase, platform="macos") is None
+
+
+def test_mac_fill_dispatch_without_model(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            s.platform = "macos"
+            await send(ws, "input.text.append", text="Make this window full size.")
+            safety = await until(ws, "computer.safety.finished")
+            assert safety["outcome"] == "allow"
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press fn+control+f" and c["mode"] == "drive"
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(run())

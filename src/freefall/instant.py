@@ -72,6 +72,19 @@ _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
+# macOS Window > Move & Resize. Fill is distinct from toggling a full-screen Space.
+_WINDOW = r"(?:this|the|my|the active|the current) window"
+_WINDOW_ACTIONS = (
+    (
+        rf"(?:maximi[sz]e|fill) {_WINDOW}|make {_WINDOW} full[ -]?size|make {_WINDOW} fill (?:the )?screen",
+        ("fn", "control", "f"),
+    ),
+    (rf"minimi[sz]e {_WINDOW}", ("cmd", "m")),
+    (rf"cent(?:er|re) {_WINDOW}", ("fn", "control", "c")),
+)
+_WINDOW_SIDE = re.compile(
+    rf"(?:move|tile|snap) {_WINDOW} (?:to |on )?(?:the )?(left|right|top|bottom)(?: (?:side|half))?(?: of (?:the )?screen)?"
+)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
 # Common app shortcuts, English and Spanish, by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
@@ -260,6 +273,15 @@ def match(
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+
+    if resolve_platform(platform) == "macos" and "window" in low:
+        phrase = " ".join(low.split()).removesuffix("?").rstrip()
+        for pattern, keys in _WINDOW_ACTIONS:
+            if re.fullmatch(pattern, phrase):
+                return Intent("press", keys=keys)
+        if side := _WINDOW_SIDE.fullmatch(phrase):
+            direction = {"top": "up", "bottom": "down"}.get(side[1], side[1])
+            return Intent("press", keys=("fn", "control", direction))
 
     if verb == "type" and rest:
         q = _quoted(rest)
